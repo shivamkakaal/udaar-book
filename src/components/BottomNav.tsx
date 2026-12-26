@@ -25,7 +25,7 @@ export function BottomNav() {
               key={item.href}
               href={item.href}
               className={`flex flex-col items-center justify-center py-2.5 text-xs font-medium transition-colors ${
-                active ? 'text-blue-600' : 'text-slate-400 hover:text-slate-700'
+                active ? 'text-emerald-700' : 'text-slate-400 hover:text-slate-700'
               }`}
             >
               <Icon className={`h-5 w-5 mb-0.5 ${active ? 'stroke-[2.5]' : ''}`} />

@@ -132,27 +132,34 @@ export function DashboardClient() {
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
-      {/* Header & Book Switcher - Clean Minimalist GPay Style */}
-      <header className="bg-white px-4 pt-5 pb-4 border-b border-slate-100">
+      {/* Header & Book Switcher - UdhaarBook Brand Theme */}
+      <header className="bg-white px-4 pt-4 pb-4 border-b border-slate-100">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
-            <div className="h-9 w-9 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-sm shadow-sm">
-              उ
+            <img
+              src="/logo.jpg"
+              alt="UdhaarBook"
+              className="h-10 w-10 rounded-xl object-cover border border-slate-200 shadow-xs"
+            />
+            <div>
+              <div className="text-sm font-extrabold tracking-tight text-slate-900">
+                Udhaar<span className="text-emerald-600">Book</span>
+              </div>
+              <select
+                value={activeBook.id}
+                onChange={(e) => setActiveBook(e.target.value)}
+                className="text-xs font-semibold text-slate-600 bg-transparent focus:outline-none -ml-0.5"
+              >
+                {books.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
             </div>
-            <select
-              value={activeBook.id}
-              onChange={(e) => setActiveBook(e.target.value)}
-              className="bg-slate-100 text-slate-900 text-sm font-bold rounded-full px-3.5 py-1.5 focus:outline-none"
-            >
-              {books.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
           </div>
-          <span className="text-[11px] bg-blue-50 text-blue-700 px-3 py-1 rounded-full font-semibold">
-            उधार बुक
+          <span className="text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full font-semibold">
+            खाता • उधार
           </span>
         </div>
 
@@ -215,7 +222,7 @@ export function DashboardClient() {
               onClick={() => setTab(t.id)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
                 tab === t.id
-                  ? 'bg-blue-600 text-white shadow-sm'
+                  ? 'bg-slate-900 text-white shadow-sm'
                   : 'bg-white text-slate-600 border border-slate-200'
               }`}
             >
@@ -303,7 +310,7 @@ export function DashboardClient() {
       {/* Floating Add Party Button */}
       <button
         onClick={() => setShowAddParty(true)}
-        className="fixed bottom-20 right-4 md:right-[calc(50%-13rem)] z-30 flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-3 rounded-full shadow-lg font-semibold text-sm transition-transform active:scale-95"
+        className="fixed bottom-20 right-4 md:right-[calc(50%-13rem)] z-30 flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-3 rounded-full shadow-lg font-semibold text-sm transition-transform active:scale-95"
       >
         <UserPlus className="h-4 w-4" />
         <span>Naya Party</span>
