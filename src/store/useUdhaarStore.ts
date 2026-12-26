@@ -47,6 +47,7 @@ export interface Party {
   promiseDate?: string;
   guarantorName?: string;
   guarantorPhone?: string;
+  isArchived?: boolean;
 }
 
 export interface Transaction {
@@ -248,6 +249,7 @@ interface UdhaarState {
     }
   ) => void;
   deleteParty: (partyId: string) => void;
+  archiveParty: (partyId: string, archived: boolean) => void;
   logReminder: (bookId: string, partyId: string, partyName: string, channel: 'whatsapp' | 'sms') => void;
   setPromiseDate: (partyId: string, promiseDate: string) => void;
   addTransaction: (tx: {
@@ -551,6 +553,27 @@ export const useUdhaarStore = create<UdhaarState>()(
       syncToServer('DELETE_PARTY', { partyId }, audit);
       return {
         parties: s.parties.filter((p) => p.id !== partyId),
+        auditLogs: [audit, ...s.auditLogs],
+      };
+    }),
+
+  archiveParty: (partyId, archived) =>
+    set((s) => {
+      const party = s.parties.find((p) => p.id === partyId);
+      if (!party) return s;
+      const audit = {
+        id: `log-${Date.now()}`,
+        bookId: party.bookId,
+        actorName: `User (${s.currentRole})`,
+        action: archived ? 'PARTY_ARCHIVED' : 'PARTY_UNARCHIVED',
+        entityType: 'party',
+        entityId: partyId,
+        details: `${archived ? 'Archived' : 'Restored'} party ${party.name}`,
+        createdAt: new Date().toISOString(),
+      };
+      syncToServer('ARCHIVE_PARTY', { partyId, archived }, audit);
+      return {
+        parties: s.parties.map((p) => (p.id === partyId ? { ...p, isArchived: archived } : p)),
         auditLogs: [audit, ...s.auditLogs],
       };
     }),

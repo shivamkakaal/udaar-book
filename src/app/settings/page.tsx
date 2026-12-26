@@ -1,10 +1,11 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2, Download, Upload, LogOut } from 'lucide-react';
+import { CheckCircle2, Download, Upload, LogOut, Trash2 } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import { createClient } from '@/lib/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
+import { InstallPromptBanner } from '@/components/InstallPromptBanner';
 
 export default function SettingsPage() {
   const { books, parties, transactions, adjustments, activeBookId, updateBookPolicy, updateReminderSchedule } = useUdhaarStore();
@@ -60,6 +61,8 @@ export default function SettingsPage() {
         <h1 className="text-base font-bold">Admin Settings</h1>
         <p className="text-xs text-teal-100 mt-0.5">{book.name}</p>
       </header>
+
+      <InstallPromptBanner />
 
       <form onSubmit={handleSave} className="p-4 space-y-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
@@ -247,6 +250,24 @@ export default function SettingsPage() {
               />
             </label>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              const demoNames = ['Rahul Sharma', 'Aman Verma', 'Suresh Wholesale', 'QA Test Edited'];
+              const state = useUdhaarStore.getState();
+              const remainingParties = state.parties.filter((p) => !demoNames.includes(p.name));
+              const remainingIds = new Set(remainingParties.map((p) => p.id));
+              useUdhaarStore.setState({
+                parties: remainingParties,
+                transactions: state.transactions.filter((t) => remainingIds.has(t.partyId)),
+              });
+              alert('Demo data clear ho gaya!');
+            }}
+            className="w-full flex items-center justify-center gap-1.5 py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-semibold"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Demo Data Delete Karein
+          </button>
           <button
             type="button"
             onClick={async () => {

@@ -60,23 +60,31 @@ function ReportsContent() {
   const totalInterest = defaulters.reduce((s, d) => s + d.balance.interestPaise, 0);
 
   const handleExportCsv = () => {
+    const partyMap = new Map(parties.map((p) => [p.id, p]));
     const rows = [
-      ['Name', 'Phone', 'Principal (Rs)', 'Interest (Rs)', 'Total Due (Rs)', 'Overdue'],
-      ...defaulters.map(({ party, balance }) => [
-        party.name,
-        party.phone,
-        (balance.principalPaise / 100).toFixed(2),
-        (balance.interestPaise / 100).toFixed(2),
-        (balance.totalDuePaise / 100).toFixed(2),
-        balance.isOverdue ? 'Yes' : 'No',
-      ]),
+      ['Date', 'Party', 'Phone', 'Type', 'Amount (Rs)', 'Mode', 'Note', 'Status'],
+      ...transactions
+        .filter((t) => t.bookId === activeBookId)
+        .map((t) => {
+          const p = partyMap.get(t.partyId);
+          return [
+            t.entryDate,
+            p?.name ?? 'Unknown',
+            p?.phone ?? '',
+            t.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
+            (t.amountPaise / 100).toFixed(2),
+            t.paymentMode ?? '-',
+            t.note ?? '',
+            t.isVoid ? 'Voided' : 'Active',
+          ];
+        }),
     ];
-    const csv = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `udhaar-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `udhaar-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };

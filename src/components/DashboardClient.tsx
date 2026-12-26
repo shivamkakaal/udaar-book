@@ -57,7 +57,7 @@ export function DashboardClient() {
   }, [hydrateFromServer]);
 
   const [search, setSearch] = useState('');
-  const [tab, setTab] = useState<'all' | 'customer' | 'supplier' | 'overdue'>('all');
+  const [tab, setTab] = useState<'all' | 'customer' | 'supplier' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
 
   // Add party form state
@@ -103,6 +103,8 @@ export function DashboardClient() {
 
   const filtered = useMemo(() => {
     return partySummaries.filter(({ party, balance }) => {
+      if (tab === 'archived') return Boolean(party.isArchived);
+      if (party.isArchived) return false;
       if (tab === 'customer' && party.type !== 'customer') return false;
       if (tab === 'supplier' && party.type !== 'supplier') return false;
       if (tab === 'overdue' && !balance.isOverdue) return false;
@@ -292,6 +294,7 @@ export function DashboardClient() {
               { id: 'customer', label: 'Customers' },
               { id: 'supplier', label: 'Suppliers' },
               { id: 'overdue', label: `Overdue (${totals.overdueCount})` },
+              { id: 'archived', label: 'Archived' },
             ] as const
           ).map((t) => (
             <button
