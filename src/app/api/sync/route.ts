@@ -60,7 +60,7 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { type, payload } = body;
 
-    } else if (type === 'ADD_PARTY') {
+    if (type === 'ADD_PARTY') {
       const { error } = await sb.from('parties').insert({
         id: payload.id,
         book_id: payload.bookId,
