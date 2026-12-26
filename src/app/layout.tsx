@@ -23,6 +23,7 @@ export const metadata: Metadata = {
     title: 'UdhaarBook',
   },
   icons: {
+    icon: '/logo.jpg',
     apple: '/logo.jpg',
   },
 };
