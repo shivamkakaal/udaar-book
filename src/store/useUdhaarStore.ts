@@ -62,6 +62,7 @@ export interface Transaction {
   note?: string;
   billPhotoUrl?: string;
   voiceNoteUrl?: string;
+  paymentMode?: 'cash' | 'upi' | 'bank';
   isVoid: boolean;
   voidReason?: string;
   createdBy: string;
@@ -227,6 +228,8 @@ interface UdhaarState {
   adjustments: Adjustment[];
   auditLogs: AuditLog[];
   isHydrated: boolean;
+  syncStatus: 'connected' | 'offline' | 'syncing';
+  lastSyncAt: string | null;
 
   hydrateFromServer: () => Promise<void>;
   setActiveBook: (bookId: string) => void;
@@ -257,6 +260,7 @@ interface UdhaarState {
     note?: string;
     billPhotoUrl?: string;
     voiceNoteUrl?: string;
+    paymentMode?: 'cash' | 'upi' | 'bank';
   }) => Transaction;
   voidTransaction: (txId: string, reason: string) => void;
   restoreTransaction: (txId: string) => void;
@@ -325,13 +329,19 @@ export const useUdhaarStore = create<UdhaarState>()(
       createdAt: '2026-10-01T09:00:00Z',
     },
   ],
-  isHydrated: false,
+      isHydrated: false,
+      syncStatus: 'connected',
+      lastSyncAt: null,
 
-  hydrateFromServer: async () => {
-    if (get().isHydrated) return;
-    try {
-      const res = await fetch('/api/sync');
-      if (!res.ok) return;
+      hydrateFromServer: async () => {
+        if (get().isHydrated) return;
+        set({ syncStatus: 'syncing' });
+        try {
+          const res = await fetch('/api/sync');
+          if (!res.ok) {
+            set({ syncStatus: 'offline', isHydrated: true });
+            return;
+          }
       const data = await res.json();
       if (!data.books?.length) return;
 
@@ -407,9 +417,11 @@ export const useUdhaarStore = create<UdhaarState>()(
         adjustments,
         auditLogs,
         isHydrated: true,
+        syncStatus: 'connected',
+        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       });
     } catch {
-      set({ isHydrated: true });
+      set({ isHydrated: true, syncStatus: 'offline' });
     }
   },
 
@@ -572,7 +584,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       };
     }),
 
-  addTransaction: ({ bookId, partyId, direction, amountPaise, entryDate, dueDate, note, billPhotoUrl, voiceNoteUrl }) => {
+  addTransaction: ({ bookId, partyId, direction, amountPaise, entryDate, dueDate, note, billPhotoUrl, voiceNoteUrl, paymentMode }) => {
     const state = get();
     const book = state.books.find((b) => b.id === bookId) ?? state.books[0];
     const party = state.parties.find((p) => p.id === partyId);
@@ -604,6 +616,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       note,
       billPhotoUrl,
       voiceNoteUrl,
+      paymentMode,
       isVoid: false,
       createdBy: `User (${state.currentRole})`,
       createdAt: new Date().toISOString(),

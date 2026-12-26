@@ -12,10 +12,14 @@ import {
   ArrowUpRight,
   ChevronRight,
   UserPlus,
+  Phone,
+  MessageCircle,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN } from '@/lib/format';
+import { formatRupees, formatDateIN, buildWhatsAppUrl } from '@/lib/format';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
 import { InstallPromptBanner } from './InstallPromptBanner';
@@ -32,6 +36,9 @@ export function DashboardClient() {
     getPartyBalance,
     addParty,
     hydrateFromServer,
+    syncStatus,
+    lastSyncAt,
+    logReminder,
   } = useUdhaarStore();
 
   useEffect(() => {
@@ -159,9 +166,18 @@ export function DashboardClient() {
               </select>
             </div>
           </div>
-          <span className="text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 px-3 py-1 rounded-full font-semibold">
-            खाता • उधार
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                syncStatus === 'connected'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+              }`}
+            >
+              {syncStatus === 'connected' ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
+              {syncStatus === 'connected' ? (lastSyncAt ? `Synced ${lastSyncAt}` : 'Connected') : 'Offline'}
+            </span>
+          </div>
         </div>
 
         {/* Summary Cards */}
@@ -197,6 +213,53 @@ export function DashboardClient() {
       </header>
 
       <InstallPromptBanner />
+
+      {/* Aaj Ka Collection Queue */}
+      {(() => {
+        const dueToday = partySummaries.filter(
+          (x) => x.party.type === 'customer' && (x.balance.isOverdue || x.party.promiseDate) && x.balance.totalDuePaise > 0
+        );
+        if (dueToday.length === 0) return null;
+        return (
+          <div className="mx-4 mt-3 bg-amber-50/80 border border-amber-200 rounded-2xl p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-amber-900">
+                Aaj Ka Collection ({dueToday.length})
+              </span>
+              <span className="text-[11px] font-semibold text-amber-700">1-Tap Follow-up</span>
+            </div>
+            <div className="space-y-1.5">
+              {dueToday.slice(0, 3).map(({ party, balance, trust }) => {
+                const msg = `Namaste ${party.name} ji, ${activeBook.shopName} par aapka ${formatRupees(balance.totalDuePaise)} baaki hai. Kripya aaj bhugtan karein.`;
+                return (
+                  <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100">
+                    <div className="min-w-0 pr-2">
+                      <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
+                      <div className="text-[10px] text-rose-600 font-medium">
+                        {formatRupees(balance.totalDuePaise)} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Promise today'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
+                        <Phone className="h-3.5 w-3.5" />
+                      </a>
+                      <a
+                        href={buildWhatsAppUrl(party.phone, msg)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => logReminder(activeBook.id, party.id, party.name, 'whatsapp')}
+                        className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Search & Filter */}
       <div className="px-4 pt-3 pb-2 space-y-2.5">
@@ -284,6 +347,12 @@ export function DashboardClient() {
                 {balance.nextDueDate && balance.totalDuePaise > 0 && (
                   <div className="text-[11px] text-slate-500 mt-0.5">
                     Due: {formatDateIN(balance.nextDueDate)}
+                    {trust.overdueDays > 0 && (
+                      <span className="text-rose-600 font-semibold"> • {trust.overdueDays}d late</span>
+                    )}
+                    {party.promiseDate && (
+                      <span className="text-indigo-600 font-semibold"> • Promise: {formatDateIN(party.promiseDate)}</span>
+                    )}
                   </div>
                 )}
               </div>

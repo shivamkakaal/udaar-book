@@ -58,6 +58,7 @@ function PartyLedgerContent() {
   const [amountRs, setAmountRs] = useState('');
   const [entryDate, setEntryDate] = useState(todayIST());
   const [note, setNote] = useState('');
+  const [paymentMode, setPaymentMode] = useState<'cash' | 'upi' | 'bank'>('cash');
   const [billPhotoUrl, setBillPhotoUrl] = useState<string | undefined>(undefined);
   const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | undefined>(undefined);
   const [isRecording, setIsRecording] = useState(false);
@@ -147,6 +148,7 @@ function PartyLedgerContent() {
       note: note.trim() || undefined,
       billPhotoUrl,
       voiceNoteUrl,
+      paymentMode: entryModal === 'got' ? paymentMode : undefined,
     });
 
     if (sendWa && party.phone && !party.reminderOptOut && entryModal === 'gave') {
@@ -376,6 +378,11 @@ function PartyLedgerContent() {
                     {tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}
                   </span>
                   <span className="text-xs text-slate-500">{formatDateIN(tx.entryDate)}</span>
+                  {tx.paymentMode && (
+                    <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-semibold uppercase">
+                      {tx.paymentMode}
+                    </span>
+                  )}
                   {tx.isVoid && (
                     <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-semibold">
                       VOIDED
@@ -609,6 +616,25 @@ function PartyLedgerContent() {
                 </button>
               </div>
 
+              {entryModal === 'got' && (
+                <div className="grid grid-cols-3 gap-2">
+                  {(['cash', 'upi', 'bank'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setPaymentMode(m)}
+                      className={`py-2 rounded-lg text-xs font-semibold uppercase border ${
+                        paymentMode === m
+                          ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {entryModal === 'gave' && (
                 <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1">
                   <div className="font-semibold text-slate-700">Terms Snapshot:</div>
@@ -706,6 +732,25 @@ function PartyLedgerContent() {
                   <span>{isRecording ? 'Recording Rokein' : voiceNoteUrl ? 'Voice Note Record Karein (Recorded ✓)' : 'Voice Note Record Karein'}</span>
                 </button>
               </div>
+
+              {entryModal === 'got' && (
+                <div className="grid grid-cols-3 gap-2">
+                  {(['cash', 'upi', 'bank'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setPaymentMode(m)}
+                      className={`py-2 rounded-lg text-xs font-semibold uppercase border ${
+                        paymentMode === m
+                          ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {entryModal === 'gave' && (
                 <label className="flex items-center gap-2 text-xs text-slate-700">
