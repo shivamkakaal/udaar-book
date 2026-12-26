@@ -44,6 +44,9 @@ function PartyLedgerContent() {
     restoreTransaction,
     permanentDeleteTransaction,
     editTransaction,
+    editParty,
+    deleteParty,
+    logReminder,
     addWaiver,
     setPromiseDate,
   } = useUdhaarStore();
@@ -70,6 +73,17 @@ function PartyLedgerContent() {
   const [editAmountRs, setEditAmountRs] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editNote, setEditNote] = useState('');
+
+  const [voidingTxId, setVoidingTxId] = useState<string | null>(null);
+  const [voidReasonInput, setVoidReasonInput] = useState('');
+  const [deletingTxId, setDeletingTxId] = useState<string | null>(null);
+
+  const [editPartyModal, setEditPartyModal] = useState(false);
+  const [epName, setEpName] = useState('');
+  const [epPhone, setEpPhone] = useState('');
+  const [epLimit, setEpLimit] = useState('');
+  const [epInterest, setEpInterest] = useState(true);
+  const [deletePartyConfirm, setDeletePartyConfirm] = useState(false);
 
   const [lastReceiptUrl, setLastReceiptUrl] = useState<string | null>(null);
 
@@ -183,6 +197,7 @@ function PartyLedgerContent() {
     const text = hasInterest
       ? `Namaste ${party.name} ji, ${book.shopName} par aapka kul udhaar ${formatRupees(balance.totalDuePaise)} (Principal: ${formatRupees(balance.principalPaise)}, Byaaj: ${formatRupees(balance.interestPaise)}) baaki hai. Kripya jald bhugtan karein: ${customerViewUrl}`
       : `Namaste ${party.name} ji, ${book.shopName} par aapki payment (${formatRupees(balance.totalDuePaise)}) late/pending hai. Kripya jald bhugtan karein: ${customerViewUrl}`;
+    logReminder(book.id, party.id, party.name, 'whatsapp');
     window.open(buildWhatsAppUrl(party.phone, text), '_blank');
   };
 
@@ -201,6 +216,19 @@ function PartyLedgerContent() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                setEpName(party.name);
+                setEpPhone(party.phone);
+                setEpLimit(party.creditLimitPaise ? String(party.creditLimitPaise / 100) : '');
+                setEpInterest(party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled);
+                setEditPartyModal(true);
+              }}
+              className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
+              title="Edit Party"
+            >
+              <Pencil className="h-4 w-4" />
+            </button>
             <button
               onClick={() => window.print()}
               className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
@@ -413,8 +441,8 @@ function PartyLedgerContent() {
                     </button>
                     <button
                       onClick={() => {
-                        const reason = window.prompt('Void karne ka reason likhein:');
-                        if (reason?.trim()) voidTransaction(tx.id, reason.trim());
+                        setVoidingTxId(tx.id);
+                        setVoidReasonInput('');
                       }}
                       className="text-slate-400 hover:text-rose-600 p-1"
                       title="Void entry"
@@ -431,11 +459,7 @@ function PartyLedgerContent() {
                       Restore
                     </button>
                     <button
-                      onClick={() => {
-                        if (window.confirm('Kya aap is entry ko hamesha ke liye delete karna chahte hain?')) {
-                          permanentDeleteTransaction(tx.id);
-                        }
-                      }}
+                      onClick={() => setDeletingTxId(tx.id)}
                       className="px-2 py-0.5 text-[11px] font-semibold bg-rose-50 text-rose-700 rounded hover:bg-rose-100"
                     >
                       Delete
@@ -822,6 +846,187 @@ function PartyLedgerContent() {
                 Update Entry
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Void Entry Modal */}
+      {voidingTxId && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-bold text-slate-900">Entry Void Karein</h2>
+              <button onClick={() => setVoidingTxId(null)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!voidReasonInput.trim()) return;
+                voidTransaction(voidingTxId, voidReasonInput.trim());
+                setVoidingTxId(null);
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="text"
+                required
+                autoFocus
+                value={voidReasonInput}
+                onChange={(e) => setVoidReasonInput(e.target.value)}
+                placeholder="Void karne ka reason likhein..."
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+              />
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-semibold text-sm"
+              >
+                Confirm Void
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Delete Entry Modal */}
+      {deletingTxId && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl space-y-3">
+            <h2 className="text-base font-bold text-slate-900">Entry UI se Hatayein?</h2>
+            <p className="text-xs text-slate-600">
+              Ye entry app ke UI se hat jayegi, lekin Supabase mein backup ke roop mein safe rahegi.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => setDeletingTxId(null)}
+                className="py-2.5 border border-slate-300 rounded-xl text-sm font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => {
+                  permanentDeleteTransaction(deletingTxId);
+                  setDeletingTxId(null);
+                }}
+                className="py-2.5 bg-rose-600 text-white rounded-xl text-sm font-semibold"
+              >
+                Haan, Hatayein
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit / Delete Party Modal */}
+      {editPartyModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-slate-900">Party Edit Karein</h2>
+              <button onClick={() => setEditPartyModal(false)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const cleanPhone = epPhone.replace(/\D/g, '');
+                if (!epName.trim() || cleanPhone.length !== 10) return;
+                editParty(party.id, {
+                  name: epName.trim(),
+                  phone: cleanPhone,
+                  creditLimitPaise: epLimit ? Math.round(Number(epLimit) * 100) : undefined,
+                  interestOverride: {
+                    ...(party.interestOverride ?? {}),
+                    interestEnabled: epInterest,
+                  },
+                });
+                setEditPartyModal(false);
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Naam *</label>
+                <input
+                  type="text"
+                  required
+                  value={epName}
+                  onChange={(e) => setEpName(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Mobile (10 digits) *</label>
+                <input
+                  type="tel"
+                  required
+                  minLength={10}
+                  maxLength={10}
+                  value={epPhone}
+                  onChange={(e) => setEpPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Credit Limit (₹)</label>
+                <input
+                  type="number"
+                  value={epLimit}
+                  onChange={(e) => setEpLimit(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <label className="flex items-center justify-between text-xs font-semibold text-slate-800">
+                <span>Byaaj (Interest) Enabled</span>
+                <input
+                  type="checkbox"
+                  checked={epInterest}
+                  onChange={(e) => setEpInterest(e.target.checked)}
+                  className="h-4 w-4 accent-emerald-600"
+                />
+              </label>
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm"
+              >
+                Save Changes
+              </button>
+            </form>
+
+            <div className="mt-4 pt-3 border-t border-slate-200">
+              {!deletePartyConfirm ? (
+                <button
+                  onClick={() => setDeletePartyConfirm(true)}
+                  className="w-full py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-lg"
+                >
+                  Delete Party
+                </button>
+              ) : (
+                <div className="space-y-2">
+                  <p className="text-xs text-rose-600 font-medium text-center">
+                    Kya aap is party ko delete karna chahte hain?
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => setDeletePartyConfirm(false)}
+                      className="py-2 border border-slate-300 rounded-lg text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      onClick={() => {
+                        deleteParty(party.id);
+                        router.push('/');
+                      }}
+                      className="py-2 bg-rose-600 text-white rounded-lg text-xs font-semibold"
+                    >
+                      Confirm Delete
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 import {
   computeInterestFreeTill,
   computeLedgerInterest,
@@ -234,6 +235,17 @@ interface UdhaarState {
   updateBookPolicy: (bookId: string, policy: InterestPolicySnapshot, upiId?: string) => void;
   updateReminderSchedule: (bookId: string, schedule: ReminderSchedule) => void;
   addParty: (party: Omit<Party, 'id' | 'publicToken'>) => string;
+  editParty: (
+    partyId: string,
+    updates: {
+      name: string;
+      phone: string;
+      creditLimitPaise?: number;
+      interestOverride?: Partial<InterestPolicySnapshot> | null;
+    }
+  ) => void;
+  deleteParty: (partyId: string) => void;
+  logReminder: (bookId: string, partyId: string, partyName: string, channel: 'whatsapp' | 'sms') => void;
   setPromiseDate: (partyId: string, promiseDate: string) => void;
   addTransaction: (tx: {
     bookId: string;
@@ -292,7 +304,9 @@ export async function flushOfflineQueue() {
   }
 }
 
-export const useUdhaarStore = create<UdhaarState>((set, get) => ({
+export const useUdhaarStore = create<UdhaarState>()(
+  persist(
+    (set, get) => ({
   books: INITIAL_BOOKS,
   activeBookId: 'book-pgs',
   currentRole: 'owner',
@@ -495,6 +509,68 @@ export const useUdhaarStore = create<UdhaarState>((set, get) => ({
     syncToServer('ADD_PARTY', { ...party, id }, audit);
     return id;
   },
+
+  editParty: (partyId, updates) =>
+    set((s) => {
+      const party = s.parties.find((p) => p.id === partyId);
+      if (!party) return s;
+      const audit = {
+        id: `log-${Date.now()}`,
+        bookId: party.bookId,
+        actorName: `User (${s.currentRole})`,
+        action: 'PARTY_EDITED',
+        entityType: 'party',
+        entityId: partyId,
+        details: `Updated party ${updates.name} (${updates.phone})`,
+        createdAt: new Date().toISOString(),
+      };
+      syncToServer('EDIT_PARTY', { partyId, ...updates }, audit);
+      return {
+        parties: s.parties.map((p) =>
+          p.id === partyId ? { ...p, ...updates } : p
+        ),
+        auditLogs: [audit, ...s.auditLogs],
+      };
+    }),
+
+  deleteParty: (partyId) =>
+    set((s) => {
+      const party = s.parties.find((p) => p.id === partyId);
+      if (!party) return s;
+      const audit = {
+        id: `log-${Date.now()}`,
+        bookId: party.bookId,
+        actorName: `User (${s.currentRole})`,
+        action: 'PARTY_DELETED',
+        entityType: 'party',
+        entityId: partyId,
+        details: `Deleted party ${party.name} (${party.phone})`,
+        createdAt: new Date().toISOString(),
+      };
+      syncToServer('DELETE_PARTY', { partyId }, audit);
+      return {
+        parties: s.parties.filter((p) => p.id !== partyId),
+        auditLogs: [audit, ...s.auditLogs],
+      };
+    }),
+
+  logReminder: (bookId, partyId, partyName, channel) =>
+    set((s) => {
+      const audit = {
+        id: `log-${Date.now()}`,
+        bookId,
+        actorName: `User (${s.currentRole})`,
+        action: 'REMINDER_SENT',
+        entityType: 'party',
+        entityId: partyId,
+        details: `Sent ${channel.toUpperCase()} payment reminder to ${partyName}`,
+        createdAt: new Date().toISOString(),
+      };
+      syncToServer('LOG_REMINDER', { partyId, channel }, audit);
+      return {
+        auditLogs: [audit, ...s.auditLogs],
+      };
+    }),
 
   addTransaction: ({ bookId, partyId, direction, amountPaise, entryDate, dueDate, note, billPhotoUrl, voiceNoteUrl }) => {
     const state = get();
@@ -746,4 +822,17 @@ export const useUdhaarStore = create<UdhaarState>((set, get) => ({
       isOverLimit,
     };
   },
-}));
+    }),
+    {
+      name: 'udhaar_book_storage',
+      partialize: (state) => ({
+        books: state.books,
+        activeBookId: state.activeBookId,
+        parties: state.parties,
+        transactions: state.transactions,
+        adjustments: state.adjustments,
+        auditLogs: state.auditLogs,
+      }),
+    }
+  )
+);

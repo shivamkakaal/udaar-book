@@ -1,7 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { Suspense } from 'react';
 import { Geist, Geist_Mono } from 'next/font/google';
-import { PinLockGate } from '@/components/PinLockGate';
 import './globals.css';
 
 const geistSans = Geist({
@@ -47,9 +45,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-slate-50 text-slate-900`}
       >
         <div className="mx-auto min-h-screen max-w-md bg-white shadow-sm pb-20">
-          <Suspense fallback={null}>
-            <PinLockGate>{children}</PinLockGate>
-          </Suspense>
+          {children}
         </div>
       </body>
     </html>

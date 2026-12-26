@@ -15,7 +15,7 @@ export async function GET() {
     const sb = getAdminClient();
     const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
-      sb.from('parties').select('*').order('created_at', { ascending: true }),
+      sb.from('parties').select('*').eq('is_archived', false).order('created_at', { ascending: true }),
       sb.from('transactions').select('*').order('created_at', { ascending: false }),
       sb.from('adjustments').select('*').order('created_at', { ascending: false }),
       sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100),
@@ -60,7 +60,7 @@ export async function POST(req: Request) {
     const body = await req.json();
     const { type, payload } = body;
 
-    if (type === 'ADD_PARTY') {
+    } else if (type === 'ADD_PARTY') {
       const { error } = await sb.from('parties').insert({
         id: payload.id,
         book_id: payload.bookId,
@@ -72,6 +72,23 @@ export async function POST(req: Request) {
         interest_override: payload.interestOverride ?? null,
         reminder_opt_out: payload.reminderOptOut ?? false,
       });
+      if (error) throw error;
+    } else if (type === 'EDIT_PARTY') {
+      const { error } = await sb
+        .from('parties')
+        .update({
+          name: payload.name,
+          phone: payload.phone,
+          credit_limit_paise: payload.creditLimitPaise ?? null,
+          interest_override: payload.interestOverride ?? null,
+        })
+        .eq('id', payload.partyId);
+      if (error) throw error;
+    } else if (type === 'DELETE_PARTY') {
+      const { error } = await sb
+        .from('parties')
+        .update({ is_archived: true })
+        .eq('id', payload.partyId);
       if (error) throw error;
     } else if (type === 'ADD_TRANSACTION') {
       const { error } = await sb.from('transactions').insert({
