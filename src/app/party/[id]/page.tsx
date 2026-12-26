@@ -1,0 +1,838 @@
+'use client';
+
+import { Suspense, useState, useMemo } from 'react';
+import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import {
+  ArrowLeft,
+  MessageCircle,
+  Phone,
+  Share2,
+  AlertTriangle,
+  CheckCircle2,
+  Trash2,
+  Pencil,
+  Percent,
+  Camera,
+  Mic,
+  Square,
+  Printer,
+  X,
+} from 'lucide-react';
+import { useUdhaarStore } from '@/store/useUdhaarStore';
+import {
+  formatRupees,
+  formatDateIN,
+  todayIST,
+  buildWhatsAppReceiptText,
+  buildWhatsAppUrl,
+} from '@/lib/format';
+import { computeInterestFreeTill } from '@/lib/interest/engine';
+import { computeTrustScore } from '@/lib/trustScore';
+
+function PartyLedgerContent() {
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const {
+    parties,
+    books,
+    transactions,
+    adjustments,
+    getPartyBalance,
+    addTransaction,
+    voidTransaction,
+    restoreTransaction,
+    permanentDeleteTransaction,
+    editTransaction,
+    addWaiver,
+    setPromiseDate,
+  } = useUdhaarStore();
+
+  const party = parties.find((p) => p.id === id);
+  const book = books.find((b) => b.id === party?.bookId) ?? books[0];
+
+  const [entryModal, setEntryModal] = useState<'gave' | 'got' | null>(null);
+  const [amountRs, setAmountRs] = useState('');
+  const [entryDate, setEntryDate] = useState(todayIST());
+  const [note, setNote] = useState('');
+  const [billPhotoUrl, setBillPhotoUrl] = useState<string | undefined>(undefined);
+  const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | undefined>(undefined);
+  const [isRecording, setIsRecording] = useState(false);
+  const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
+  const [sendWa, setSendWa] = useState(true);
+  const [limitOverrideReason, setLimitOverrideReason] = useState('');
+
+  const [waiverModal, setWaiverModal] = useState(false);
+  const [waiverRs, setWaiverRs] = useState('');
+  const [waiverReason, setWaiverReason] = useState('');
+
+  const [editingTxId, setEditingTxId] = useState<string | null>(null);
+  const [editAmountRs, setEditAmountRs] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editNote, setEditNote] = useState('');
+
+  const [lastReceiptUrl, setLastReceiptUrl] = useState<string | null>(null);
+
+  const balance = useMemo(
+    () => (party ? getPartyBalance(party.id) : null),
+    [party, getPartyBalance, transactions, adjustments]
+  );
+
+  const partyTxs = useMemo(
+    () =>
+      transactions
+        .filter((t) => t.partyId === id)
+        .sort((a, b) => b.entryDate.localeCompare(a.entryDate) || b.createdAt.localeCompare(a.createdAt)),
+    [transactions, id]
+  );
+
+  if (!party || !balance) {
+    return (
+      <div className="p-6 text-center">
+        <p className="text-slate-600 mb-4">Party nahi mili.</p>
+        <button
+          onClick={() => router.push('/')}
+          className="px-4 py-2 bg-teal-700 text-white rounded-lg text-sm"
+        >
+          Wapas Home
+        </button>
+      </div>
+    );
+  }
+
+  const effectivePolicy = {
+    ...book.defaultPolicy,
+    ...(party.interestOverride ?? {}),
+  };
+
+  const previewFreeTill = computeInterestFreeTill(entryDate, entryDate, effectivePolicy);
+  const newAmountPaise = Math.round((Number(amountRs) || 0) * 100);
+  const wouldExceedLimit =
+    entryModal === 'gave' &&
+    party.type === 'customer' &&
+    party.creditLimitPaise !== undefined &&
+    party.creditLimitPaise > 0 &&
+    balance.totalDuePaise + newAmountPaise > party.creditLimitPaise;
+
+  const customerViewUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/c/${party.publicToken}`
+      : `/c/${party.publicToken}`;
+
+  const handleSaveEntry = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!entryModal || newAmountPaise <= 0) return;
+    if (wouldExceedLimit && !limitOverrideReason.trim()) return;
+
+    const tx = addTransaction({
+      bookId: book.id,
+      partyId: party.id,
+      direction: entryModal,
+      amountPaise: newAmountPaise,
+      entryDate,
+      note: note.trim() || undefined,
+      billPhotoUrl,
+      voiceNoteUrl,
+    });
+
+    if (sendWa && party.phone && !party.reminderOptOut && entryModal === 'gave') {
+      const text = buildWhatsAppReceiptText({
+        customerName: party.name,
+        shopName: book.shopName,
+        amountPaise: tx.amountPaise,
+        entryDate: tx.entryDate,
+        interestFreeTill: tx.interestFreeTill,
+        policy: tx.policySnapshot,
+        customerLink: customerViewUrl,
+      });
+      setLastReceiptUrl(buildWhatsAppUrl(party.phone, text));
+    }
+
+    setAmountRs('');
+    setNote('');
+    setBillPhotoUrl(undefined);
+    setVoiceNoteUrl(undefined);
+    setLimitOverrideReason('');
+    setEntryModal(null);
+  };
+
+  const handleSaveWaiver = (e: React.FormEvent) => {
+    e.preventDefault();
+    const paise = Math.round((Number(waiverRs) || 0) * 100);
+    const firstOpenCredit = partyTxs.find((t) => !t.isVoid && t.direction === 'gave');
+    if (paise <= 0 || !waiverReason.trim() || !firstOpenCredit) return;
+
+    addWaiver({
+      bookId: book.id,
+      partyId: party.id,
+      transactionId: firstOpenCredit.id,
+      type: 'waiver',
+      amountPaise: paise,
+      date: todayIST(),
+      reason: waiverReason.trim(),
+      createdBy: 'Shivam (Owner)',
+    });
+
+    setWaiverRs('');
+    setWaiverReason('');
+    setWaiverModal(false);
+  };
+
+  const handleManualReminder = () => {
+    const hasInterest = effectivePolicy.interestEnabled && balance.interestPaise > 0;
+    const text = hasInterest
+      ? `Namaste ${party.name} ji, ${book.shopName} par aapka kul udhaar ${formatRupees(balance.totalDuePaise)} (Principal: ${formatRupees(balance.principalPaise)}, Byaaj: ${formatRupees(balance.interestPaise)}) baaki hai. Kripya jald bhugtan karein: ${customerViewUrl}`
+      : `Namaste ${party.name} ji, ${book.shopName} par aapki payment (${formatRupees(balance.totalDuePaise)}) late/pending hai. Kripya jald bhugtan karein: ${customerViewUrl}`;
+    window.open(buildWhatsAppUrl(party.phone, text), '_blank');
+  };
+
+  return (
+    <div className="flex flex-col min-h-screen bg-slate-50 pb-24">
+      {/* Top Bar */}
+      <header className="bg-teal-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2.5">
+            <Link href="/" className="p-1.5 -ml-1.5 rounded-lg hover:bg-teal-600">
+              <ArrowLeft className="h-5 w-5" />
+            </Link>
+            <div>
+              <h1 className="font-bold text-base leading-tight">{party.name}</h1>
+              <p className="text-xs text-teal-100">{party.phone}</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => window.print()}
+              className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
+              title="Download / Print PDF Statement"
+            >
+              <Printer className="h-4 w-4" />
+            </button>
+            <a
+              href={`tel:${party.phone}`}
+              className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
+              title="Call"
+            >
+              <Phone className="h-4 w-4" />
+            </a>
+            <Link
+              href={`/c/${party.publicToken}`}
+              className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
+              title="Customer View Link"
+            >
+              <Share2 className="h-4 w-4" />
+            </Link>
+          </div>
+        </div>
+
+        {/* Balance Card */}
+        <div className="bg-white text-slate-900 rounded-xl p-3.5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs text-slate-500 font-medium">
+                {party.type === 'customer' ? 'Kul Lena Hai' : 'Kul Dena Hai'}
+              </div>
+              <div
+                className={`text-2xl font-bold ${
+                  party.type === 'customer' ? 'text-rose-600' : 'text-emerald-600'
+                }`}
+              >
+                {formatRupees(balance.totalDuePaise)}
+              </div>
+            </div>
+            <div className="text-right text-xs space-y-0.5">
+              <div className="text-slate-600">
+                Principal: <span className="font-semibold">{formatRupees(balance.principalPaise)}</span>
+              </div>
+              <div className="text-amber-700">
+                Byaaj: <span className="font-semibold">{formatRupees(balance.interestPaise)}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+            <button
+              onClick={handleManualReminder}
+              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-semibold hover:bg-emerald-100"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              WhatsApp Reminder
+            </button>
+            {balance.interestPaise > 0 && (
+              <button
+                onClick={() => setWaiverModal(true)}
+                className="flex items-center justify-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100"
+              >
+                <Percent className="h-3.5 w-3.5" />
+                Waive Byaaj
+              </button>
+            )}
+          </div>
+
+          {party.type === 'customer' && (() => {
+            const trust = computeTrustScore(party, transactions, balance);
+            return (
+              <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                <div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold ${
+                      trust.label === 'Trusted'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : trust.label === 'Average'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-rose-100 text-rose-800'
+                    }`}
+                  >
+                    {trust.label} ({trust.score}/100)
+                  </span>
+                  <span className="text-slate-500 ml-1.5">
+                    Safe limit: {formatRupees(trust.suggestedLimitPaise)}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-500">Promise:</span>
+                  <input
+                    type="date"
+                    value={party.promiseDate || ''}
+                    onChange={(e) => setPromiseDate(party.id, e.target.value)}
+                    className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-slate-50"
+                  />
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      </header>
+
+      {/* WhatsApp Receipt Banner after Entry */}
+      {lastReceiptUrl && (
+        <div className="mx-4 mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs text-emerald-900">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+            <span>Entry save ho gayi! WhatsApp receipt bhejein:</span>
+          </div>
+          <a
+            href={lastReceiptUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setLastReceiptUrl(null)}
+            className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold shrink-0"
+          >
+            Send WhatsApp
+          </a>
+        </div>
+      )}
+
+      {/* Entries List */}
+      <div className="px-4 pt-4 space-y-2.5 flex-1">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+          Ledger History ({partyTxs.length})
+        </h2>
+        {partyTxs.map((tx) => (
+          <div
+            key={tx.id}
+            className={`bg-white p-3.5 rounded-xl border ${
+              tx.isVoid ? 'border-slate-200 opacity-55' : 'border-slate-200'
+            }`}
+          >
+            <div className="flex items-start justify-between">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`text-xs font-bold px-2 py-0.5 rounded ${
+                      tx.direction === 'gave'
+                        ? 'bg-rose-50 text-rose-700'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    {tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}
+                  </span>
+                  <span className="text-xs text-slate-500">{formatDateIN(tx.entryDate)}</span>
+                  {tx.isVoid && (
+                    <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-semibold">
+                      VOIDED
+                    </span>
+                  )}
+                </div>
+                {tx.note && <p className="text-xs text-slate-700 mt-1.5">{tx.note}</p>}
+                {tx.billPhotoUrl && (
+                  <a
+                    href={tx.billPhotoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-block mt-1.5"
+                  >
+                    <img
+                      src={tx.billPhotoUrl}
+                      alt="Bill photo"
+                      className="h-14 w-14 object-cover rounded-lg border border-slate-200"
+                    />
+                  </a>
+                )}
+                {tx.voiceNoteUrl && (
+                  <audio controls src={tx.voiceNoteUrl} className="mt-1.5 h-8 w-48" />
+                )}
+                {tx.direction === 'gave' && !tx.isVoid && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Interest-free till: {formatDateIN(tx.interestFreeTill)} •{' '}
+                    {tx.policySnapshot.interestEnabled
+                      ? `${tx.policySnapshot.ratePercent}%/${tx.policySnapshot.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
+                      : '0%'}
+                  </p>
+                )}
+                {tx.isVoid && tx.voidReason && (
+                  <p className="text-[11px] text-rose-600 mt-1">Void reason: {tx.voidReason}</p>
+                )}
+              </div>
+
+              <div className="text-right">
+                <div
+                  className={`font-bold text-sm ${
+                    tx.isVoid
+                      ? 'line-through text-slate-400'
+                      : tx.direction === 'gave'
+                      ? 'text-rose-600'
+                      : 'text-emerald-600'
+                  }`}
+                >
+                  {formatRupees(tx.amountPaise)}
+                </div>
+                {!tx.isVoid ? (
+                  <div className="mt-1 flex items-center justify-end gap-1">
+                    <button
+                      onClick={() => {
+                        setEditingTxId(tx.id);
+                        setEditAmountRs(String(tx.amountPaise / 100));
+                        setEditDate(tx.entryDate);
+                        setEditNote(tx.note ?? '');
+                      }}
+                      className="text-slate-400 hover:text-teal-700 p-1"
+                      title="Edit entry"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        const reason = window.prompt('Void karne ka reason likhein:');
+                        if (reason?.trim()) voidTransaction(tx.id, reason.trim());
+                      }}
+                      className="text-slate-400 hover:text-rose-600 p-1"
+                      title="Void entry"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-1 flex items-center justify-end gap-1.5">
+                    <button
+                      onClick={() => restoreTransaction(tx.id)}
+                      className="px-2 py-0.5 text-[11px] font-semibold bg-teal-50 text-teal-700 rounded hover:bg-teal-100"
+                    >
+                      Restore
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (window.confirm('Kya aap is entry ko hamesha ke liye delete karna chahte hain?')) {
+                          permanentDeleteTransaction(tx.id);
+                        }
+                      }}
+                      className="px-2 py-0.5 text-[11px] font-semibold bg-rose-50 text-rose-700 rounded hover:bg-rose-100"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Bottom Action Bar: Maine Diya / Maine Liya */}
+      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3">
+        <button
+          onClick={() => setEntryModal('gave')}
+          className="py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
+        >
+          Maine Diya (₹)
+        </button>
+        <button
+          onClick={() => setEntryModal('got')}
+          className="py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
+        >
+          Maine Liya (₹)
+        </button>
+      </div>
+
+      {/* Add Entry Modal (S6) */}
+      {entryModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-slate-900">
+                {entryModal === 'gave' ? 'Maine Diya (Udhaar)' : 'Maine Liya (Payment)'}
+              </h2>
+              <button onClick={() => setEntryModal(null)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEntry} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  autoFocus
+                  value={amountRs}
+                  onChange={(e) => setAmountRs(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-lg font-bold"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Note (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Bill / item details"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Camera className="h-4 w-4 text-teal-700" />
+                  <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Kachcha Bill Scan / Photo Khinchein'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => setBillPhotoUrl(reader.result as string);
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                {billPhotoUrl && (
+                  <img
+                    src={billPhotoUrl}
+                    alt="Bill preview"
+                    className="mt-2 h-20 w-20 object-cover rounded-lg border border-slate-200"
+                  />
+                )}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (isRecording && mediaRecorder) {
+                      mediaRecorder.stop();
+                      setIsRecording(false);
+                      return;
+                    }
+                    try {
+                      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                      const mr = new MediaRecorder(stream);
+                      const chunks: BlobPart[] = [];
+                      mr.ondataavailable = (ev) => chunks.push(ev.data);
+                      mr.onstop = () => {
+                        const blob = new Blob(chunks, { type: 'audio/webm' });
+                        const reader = new FileReader();
+                        reader.onload = () => setVoiceNoteUrl(reader.result as string);
+                        reader.readAsDataURL(blob);
+                        stream.getTracks().forEach((t) => t.stop());
+                      };
+                      mr.start();
+                      setMediaRecorder(mr);
+                      setIsRecording(true);
+                    } catch {
+                      alert('Microphone permission nahi mili.');
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-2 w-full py-2 border rounded-xl text-xs font-medium ${
+                    isRecording
+                      ? 'border-rose-400 bg-rose-50 text-rose-700'
+                      : 'border-dashed border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-teal-700" />}
+                  <span>{isRecording ? 'Recording Rokein' : voiceNoteUrl ? 'Voice Note Record Karein (Recorded ✓)' : 'Voice Note Record Karein'}</span>
+                </button>
+              </div>
+
+              {entryModal === 'gave' && (
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1">
+                  <div className="font-semibold text-slate-700">Terms Snapshot:</div>
+                  <div className="text-slate-600">
+                    Interest-free till: <span className="font-semibold">{formatDateIN(previewFreeTill)}</span>
+                  </div>
+                  <div className="text-slate-600">
+                    Rate:{' '}
+                    {effectivePolicy.interestEnabled
+                      ? `${effectivePolicy.ratePercent}% per ${effectivePolicy.ratePeriod === 'monthly' ? 'month' : 'year'} (${effectivePolicy.interestType})`
+                      : '0% (No interest)'}
+                  </div>
+                </div>
+              )}
+
+              {wouldExceedLimit && (
+                <div className="bg-rose-50 border border-rose-200 p-3 rounded-xl space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700">
+                    <AlertTriangle className="h-4 w-4" />
+                    <span>Limit paar ho gayi! (Limit: {formatRupees(party.creditLimitPaise!)})</span>
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={limitOverrideReason}
+                    onChange={(e) => setLimitOverrideReason(e.target.value)}
+                    placeholder="Owner override reason likhein..."
+                    className="w-full px-2.5 py-1.5 border border-rose-300 rounded-lg text-xs bg-white"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Camera className="h-4 w-4 text-teal-700" />
+                  <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Kachcha Bill Scan / Photo Khinchein'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => setBillPhotoUrl(reader.result as string);
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                {billPhotoUrl && (
+                  <img
+                    src={billPhotoUrl}
+                    alt="Bill preview"
+                    className="mt-2 h-20 w-20 object-cover rounded-lg border border-slate-200"
+                  />
+                )}
+              </div>
+
+              <div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (isRecording && mediaRecorder) {
+                      mediaRecorder.stop();
+                      setIsRecording(false);
+                      return;
+                    }
+                    try {
+                      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                      const mr = new MediaRecorder(stream);
+                      const chunks: BlobPart[] = [];
+                      mr.ondataavailable = (ev) => chunks.push(ev.data);
+                      mr.onstop = () => {
+                        const blob = new Blob(chunks, { type: 'audio/webm' });
+                        const reader = new FileReader();
+                        reader.onload = () => setVoiceNoteUrl(reader.result as string);
+                        reader.readAsDataURL(blob);
+                        stream.getTracks().forEach((t) => t.stop());
+                      };
+                      mr.start();
+                      setMediaRecorder(mr);
+                      setIsRecording(true);
+                    } catch {
+                      alert('Microphone permission nahi mili.');
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-2 w-full py-2 border rounded-xl text-xs font-medium ${
+                    isRecording
+                      ? 'border-rose-400 bg-rose-50 text-rose-700'
+                      : 'border-dashed border-slate-300 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-teal-700" />}
+                  <span>{isRecording ? 'Recording Rokein' : voiceNoteUrl ? 'Voice Note Record Karein (Recorded ✓)' : 'Voice Note Record Karein'}</span>
+                </button>
+              </div>
+
+              {entryModal === 'gave' && (
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={sendWa}
+                    onChange={(e) => setSendWa(e.target.checked)}
+                    className="rounded text-teal-600"
+                  />
+                  Save ke baad WhatsApp receipt bhejein
+                </label>
+              )}
+
+              <button
+                type="submit"
+                className={`w-full py-3 rounded-xl font-bold text-sm text-white ${
+                  entryModal === 'gave' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                Save Entry
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Waiver Modal */}
+      {waiverModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-slate-900">Byaaj Maaf Karein (Waiver)</h2>
+              <button onClick={() => setWaiverModal(false)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveWaiver} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Waive Amount (₹) — Max {formatRupees(balance.interestPaise)}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={waiverRs}
+                  onChange={(e) => setWaiverRs(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Reason *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={waiverReason}
+                  onChange={(e) => setWaiverReason(e.target.value)}
+                  placeholder="Jaise: Regular customer, paid fully"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-semibold text-sm"
+              >
+                Confirm Waiver
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Edit Entry Modal */}
+      {editingTxId && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-slate-900">Entry Edit Karein</h2>
+              <button onClick={() => setEditingTxId(null)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const paise = Math.round((Number(editAmountRs) || 0) * 100);
+                if (paise <= 0 || !editDate) return;
+                editTransaction(editingTxId, {
+                  amountPaise: paise,
+                  entryDate: editDate,
+                  note: editNote.trim() || undefined,
+                });
+                setEditingTxId(null);
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={editAmountRs}
+                  onChange={(e) => setEditAmountRs(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Date *
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Note (optional)
+                </label>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-semibold text-sm"
+              >
+                Update Entry
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function PartyLedgerPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center text-sm text-slate-500">Loading...</div>}>
+      <PartyLedgerContent />
+    </Suspense>
+  );
+}

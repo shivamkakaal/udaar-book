@@ -1,0 +1,186 @@
+'use client';
+
+import { Suspense, useMemo } from 'react';
+import { Download, AlertTriangle, TrendingUp, MessageCircle } from 'lucide-react';
+import { useUdhaarStore } from '@/store/useUdhaarStore';
+import { formatRupees, buildWhatsAppUrl } from '@/lib/format';
+import { computeTrustScore } from '@/lib/trustScore';
+import { BottomNav } from '@/components/BottomNav';
+
+function ReportsContent() {
+  const { parties, books, transactions, activeBookId, getPartyBalance } = useUdhaarStore();
+  const book = books.find((b) => b.id === activeBookId) ?? books[0];
+
+  const bookParties = useMemo(
+    () => parties.filter((p) => p.bookId === activeBookId && p.type === 'customer'),
+    [parties, activeBookId]
+  );
+
+  const defaulters = useMemo(() => {
+    return bookParties
+      .map((p) => {
+        const balance = getPartyBalance(p.id);
+        const trust = computeTrustScore(p, transactions, balance);
+        return { party: p, balance, trust };
+      })
+      .filter((x) => x.balance.totalDuePaise > 0)
+      .sort((a, b) => b.balance.totalDuePaise - a.balance.totalDuePaise);
+  }, [bookParties, getPartyBalance, transactions]);
+
+  const ageing = useMemo(() => {
+    const buckets = { '1-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
+    for (const d of defaulters) {
+      if (d.trust.ageingBucket !== 'current') {
+        buckets[d.trust.ageingBucket] += d.balance.totalDuePaise;
+      }
+    }
+    return buckets;
+  }, [defaulters]);
+
+  const totalPrincipal = defaulters.reduce((s, d) => s + d.balance.principalPaise, 0);
+  const totalInterest = defaulters.reduce((s, d) => s + d.balance.interestPaise, 0);
+
+  const handleExportCsv = () => {
+    const rows = [
+      ['Name', 'Phone', 'Principal (Rs)', 'Interest (Rs)', 'Total Due (Rs)', 'Overdue'],
+      ...defaulters.map(({ party, balance }) => [
+        party.name,
+        party.phone,
+        (balance.principalPaise / 100).toFixed(2),
+        (balance.interestPaise / 100).toFixed(2),
+        (balance.totalDuePaise / 100).toFixed(2),
+        balance.isOverdue ? 'Yes' : 'No',
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `udhaar-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-24">
+      <header className="bg-teal-700 text-white px-4 py-4 flex items-center justify-between">
+        <div>
+          <h1 className="text-base font-bold">Reports & Export</h1>
+          <p className="text-xs text-teal-100">Top defaulters & interest summary</p>
+        </div>
+        <button
+          onClick={handleExportCsv}
+          className="flex items-center gap-1.5 bg-teal-800 hover:bg-teal-900 px-3 py-1.5 rounded-lg text-xs font-semibold"
+        >
+          <Download className="h-3.5 w-3.5" />
+          CSV Export
+        </button>
+      </header>
+
+      <div className="p-4 space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200">
+            <div className="text-xs text-slate-500">Total Principal</div>
+            <div className="text-lg font-bold text-slate-900 mt-0.5">
+              {formatRupees(totalPrincipal)}
+            </div>
+          </div>
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200">
+            <div className="flex items-center gap-1 text-xs text-amber-700">
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>Byaaj Accrued</span>
+            </div>
+            <div className="text-lg font-bold text-amber-700 mt-0.5">
+              {formatRupees(totalInterest)}
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Overdue Ageing (Din)
+          </h2>
+          <div className="grid grid-cols-4 gap-2 text-center">
+            {(
+              [
+                { label: '1-15d', val: ageing['1-15'] },
+                { label: '16-30d', val: ageing['16-30'] },
+                { label: '31-60d', val: ageing['31-60'] },
+                { label: '60+d', val: ageing['60+'] },
+              ] as const
+            ).map((b) => (
+              <div key={b.label} className="bg-slate-50 p-2 rounded-lg border border-slate-100">
+                <div className="text-[10px] text-slate-500 font-medium">{b.label}</div>
+                <div className="text-xs font-bold text-rose-600 mt-0.5">{formatRupees(b.val)}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Top Outstanding Customers
+          </h2>
+          {defaulters.map(({ party, balance, trust }) => {
+            const hasInterest =
+              (party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled) &&
+              balance.interestPaise > 0;
+            const msg = hasInterest
+              ? `Namaste ${party.name} ji, ${book.shopName} par aapka kul udhaar ${formatRupees(balance.totalDuePaise)} (Principal: ${formatRupees(balance.principalPaise)}, Byaaj: ${formatRupees(balance.interestPaise)}) baaki hai. Kripya jald bhugtan karein.`
+              : `Namaste ${party.name} ji, ${book.shopName} par aapki payment (${formatRupees(balance.totalDuePaise)}) late/pending hai. Kripya jald bhugtan karein.`;
+            return (
+              <div
+                key={party.id}
+                className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
+              >
+                <div>
+                  <div className="flex items-center gap-1.5 font-semibold text-sm text-slate-900">
+                    <span>{party.name}</span>
+                    {balance.isOverdue && (
+                      <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+                    )}
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    {party.phone} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'On time'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <div className="text-right">
+                    <div className="font-bold text-sm text-rose-600">
+                      {formatRupees(balance.totalDuePaise)}
+                    </div>
+                    {balance.interestPaise > 0 && (
+                      <div className="text-[11px] text-amber-700">
+                        +{formatRupees(balance.interestPaise)} byaaj
+                      </div>
+                    )}
+                  </div>
+                  <a
+                    href={buildWhatsAppUrl(party.phone, msg)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="p-2 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100"
+                    title="Send WhatsApp Reminder"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                  </a>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <BottomNav />
+    </div>
+  );
+}
+
+export default function ReportsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center text-sm text-slate-500">Loading...</div>}>
+      <ReportsContent />
+    </Suspense>
+  );
+}
