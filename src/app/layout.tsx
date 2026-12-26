@@ -18,6 +18,15 @@ export const metadata: Metadata = {
   title: 'Udhaar Book (उधार बुक) — Smart Credit Ledger',
   description:
     'Mobile-first Hinglish smart credit ledger with grace period, late-payment interest, WhatsApp receipts, and UPI pay links.',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'default',
+    title: 'UdhaarBook',
+  },
+  icons: {
+    apple: '/logo.jpg',
+  },
 };
 
 export const viewport: Viewport = {

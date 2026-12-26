@@ -18,6 +18,7 @@ import { useUdhaarStore } from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN } from '@/lib/format';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
+import { InstallPromptBanner } from './InstallPromptBanner';
 
 export function DashboardClient() {
   const router = useRouter();
@@ -194,6 +195,8 @@ export function DashboardClient() {
           </div>
         </div>
       </header>
+
+      <InstallPromptBanner />
 
       {/* Search & Filter */}
       <div className="px-4 pt-3 pb-2 space-y-2.5">
