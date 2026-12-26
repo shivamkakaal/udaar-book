@@ -1,15 +1,34 @@
 'use client';
 
-import { Suspense, useMemo } from 'react';
+import { Suspense, useMemo, useState } from 'react';
 import { Download, AlertTriangle, TrendingUp, MessageCircle } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, buildWhatsAppUrl } from '@/lib/format';
+import { formatRupees, buildWhatsAppUrl, todayIST } from '@/lib/format';
+import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from '@/components/BottomNav';
 
 function ReportsContent() {
   const { parties, books, transactions, activeBookId, getPartyBalance } = useUdhaarStore();
   const book = books.find((b) => b.id === activeBookId) ?? books[0];
+  const [range, setRange] = useState<'today' | 'week' | 'month'>('today');
+
+  const collectionStats = useMemo(() => {
+    const today = todayIST();
+    const startDate =
+      range === 'today' ? today : range === 'week' ? addDays(today, -7) : addDays(today, -30);
+    let cash = 0;
+    let upi = 0;
+    let bank = 0;
+    for (const tx of transactions) {
+      if (tx.bookId !== activeBookId || tx.isVoid || tx.direction !== 'got') continue;
+      if (tx.entryDate < startDate || tx.entryDate > today) continue;
+      if (tx.paymentMode === 'upi') upi += tx.amountPaise;
+      else if (tx.paymentMode === 'bank') bank += tx.amountPaise;
+      else cash += tx.amountPaise;
+    }
+    return { total: cash + upi + bank, cash, upi, bank };
+  }, [transactions, activeBookId, range]);
 
   const bookParties = useMemo(
     () => parties.filter((p) => p.bookId === activeBookId && p.type === 'customer'),
@@ -79,6 +98,49 @@ function ReportsContent() {
       </header>
 
       <div className="p-4 space-y-4">
+        <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Collection Report
+            </h2>
+            <div className="flex gap-1">
+              {(
+                [
+                  { id: 'today', label: 'Aaj' },
+                  { id: 'week', label: '7 Din' },
+                  { id: 'month', label: '30 Din' },
+                ] as const
+              ).map((r) => (
+                <button
+                  key={r.id}
+                  onClick={() => setRange(r.id)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                    range === r.id ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="text-xl font-extrabold text-emerald-700">
+            {formatRupees(collectionStats.total)}
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+            <div className="bg-slate-50 p-1.5 rounded-lg">
+              <div className="text-slate-500">Cash</div>
+              <div className="font-bold text-slate-900">{formatRupees(collectionStats.cash)}</div>
+            </div>
+            <div className="bg-slate-50 p-1.5 rounded-lg">
+              <div className="text-slate-500">UPI</div>
+              <div className="font-bold text-slate-900">{formatRupees(collectionStats.upi)}</div>
+            </div>
+            <div className="bg-slate-50 p-1.5 rounded-lg">
+              <div className="text-slate-500">Bank</div>
+              <div className="font-bold text-slate-900">{formatRupees(collectionStats.bank)}</div>
+            </div>
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-white p-3.5 rounded-xl border border-slate-200">
             <div className="text-xs text-slate-500">Total Principal</div>

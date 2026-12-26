@@ -314,29 +314,18 @@ export const useUdhaarStore = create<UdhaarState>()(
   books: INITIAL_BOOKS,
   activeBookId: 'book-pgs',
   currentRole: 'owner',
-  parties: INITIAL_PARTIES,
-  transactions: INITIAL_TRANSACTIONS,
+  parties: [],
+  transactions: [],
   adjustments: [],
-  auditLogs: [
-    {
-      id: 'log-1',
-      bookId: 'book-pgs',
-      actorName: 'Shivam (Owner)',
-      action: 'BOOK_CREATED',
-      entityType: 'book',
-      entityId: 'book-pgs',
-      details: 'Premium General Store book initialized with 30 days grace, 3%/month simple interest.',
-      createdAt: '2026-10-01T09:00:00Z',
-    },
-  ],
+  auditLogs: [],
       isHydrated: false,
-      syncStatus: 'connected',
+      syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
       lastSyncAt: null,
 
       hydrateFromServer: async () => {
-        if (get().isHydrated) return;
         set({ syncStatus: 'syncing' });
         try {
+          await flushOfflineQueue();
           const res = await fetch('/api/sync');
           if (!res.ok) {
             set({ syncStatus: 'offline', isHydrated: true });

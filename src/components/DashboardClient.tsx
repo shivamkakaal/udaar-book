@@ -43,6 +43,17 @@ export function DashboardClient() {
 
   useEffect(() => {
     hydrateFromServer();
+    const onOnline = () => {
+      useUdhaarStore.setState({ syncStatus: 'connected' });
+      hydrateFromServer();
+    };
+    const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
   }, [hydrateFromServer]);
 
   const [search, setSearch] = useState('');

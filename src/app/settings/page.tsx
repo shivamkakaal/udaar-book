@@ -1,12 +1,13 @@
 'use client';
 
 import { useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Download, Upload, LogOut } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
+import { createClient } from '@/lib/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 
 export default function SettingsPage() {
-  const { books, activeBookId, updateBookPolicy, updateReminderSchedule } = useUdhaarStore();
+  const { books, parties, transactions, adjustments, activeBookId, updateBookPolicy, updateReminderSchedule } = useUdhaarStore();
   const book = books.find((b) => b.id === activeBookId) ?? books[0];
 
   const [interestEnabled, setInterestEnabled] = useState(book.defaultPolicy.interestEnabled);
@@ -192,6 +193,73 @@ export default function SettingsPage() {
             Settings save ho gayi!
           </div>
         )}
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Backup & Account
+          </h2>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const data = JSON.stringify({ books, parties, transactions, adjustments }, null, 2);
+                const blob = new Blob([data], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `udhaar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export Backup
+            </button>
+            <label className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              Restore Backup
+              <input
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    try {
+                      const parsed = JSON.parse(reader.result as string);
+                      if (parsed.parties && parsed.transactions) {
+                        useUdhaarStore.setState({
+                          parties: parsed.parties,
+                          transactions: parsed.transactions,
+                          adjustments: parsed.adjustments ?? [],
+                        });
+                        alert('Backup restore ho gaya!');
+                      }
+                    } catch {
+                      alert('Invalid backup file');
+                    }
+                  };
+                  reader.readAsText(file);
+                }}
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const supabase = createClient();
+              await supabase.auth.signOut();
+              window.location.reload();
+            }}
+            className="w-full flex items-center justify-center gap-1.5 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-xl text-xs font-semibold"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Logout
+          </button>
+        </div>
       </form>
 
       <BottomNav />
