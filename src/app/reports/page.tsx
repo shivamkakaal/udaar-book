@@ -3,7 +3,7 @@
 import { Suspense, useMemo, useState } from 'react';
 import { Download, AlertTriangle, TrendingUp, MessageCircle } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, buildWhatsAppUrl, todayIST } from '@/lib/format';
+import { formatRupees, buildWhatsAppUrl, buildReminderMessage, todayIST } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from '@/components/BottomNav';
@@ -193,12 +193,11 @@ function ReportsContent() {
             Top Outstanding Customers
           </h2>
           {defaulters.map(({ party, balance, trust }) => {
-            const hasInterest =
-              (party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled) &&
-              balance.interestPaise > 0;
-            const msg = hasInterest
-              ? `Namaste ${party.name} ji, ${book.shopName} par aapka kul udhaar ${formatRupees(balance.totalDuePaise)} (Principal: ${formatRupees(balance.principalPaise)}, Byaaj: ${formatRupees(balance.interestPaise)}) baaki hai. Kripya jald bhugtan karein.`
-              : `Namaste ${party.name} ji, ${book.shopName} par aapki payment (${formatRupees(balance.totalDuePaise)}) late/pending hai. Kripya jald bhugtan karein.`;
+            const msg = buildReminderMessage({
+              language: party.messageLanguage ?? 'hinglish',
+              partyName: party.name,
+              balancePaise: balance.totalDuePaise,
+            });
             return (
               <div
                 key={party.id}

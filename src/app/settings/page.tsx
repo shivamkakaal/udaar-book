@@ -8,7 +8,18 @@ import { BottomNav } from '@/components/BottomNav';
 import { InstallPromptBanner } from '@/components/InstallPromptBanner';
 
 export default function SettingsPage() {
-  const { books, parties, transactions, adjustments, activeBookId, updateBookPolicy, updateReminderSchedule } = useUdhaarStore();
+  const {
+    books,
+    parties,
+    transactions,
+    adjustments,
+    activeBookId,
+    updateBookPolicy,
+    updateReminderSchedule,
+    autoSendMessage,
+    messageChannel,
+    setMessageSettings,
+  } = useUdhaarStore();
   const book = books.find((b) => b.id === activeBookId) ?? books[0];
 
   const [interestEnabled, setInterestEnabled] = useState(book.defaultPolicy.interestEnabled);
@@ -138,6 +149,53 @@ export default function SettingsPage() {
               <option value="compound">Compound (Monthly)</option>
             </select>
           </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Message Option (Entry ke baad)
+          </h2>
+          <label className="flex items-center justify-between text-sm font-medium text-slate-800">
+            <span>Har entry ke baad message bhejo</span>
+            <input
+              type="checkbox"
+              checked={autoSendMessage}
+              onChange={(e) =>
+                setMessageSettings({
+                  autoSendMessage: e.target.checked,
+                  messageChannel,
+                })
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+          </label>
+          <div>
+            <div className="text-xs text-slate-600 mb-1.5">Default Channel</div>
+            <div className="grid grid-cols-2 gap-2">
+              {(['whatsapp', 'sms'] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() =>
+                    setMessageSettings({
+                      autoSendMessage,
+                      messageChannel: ch,
+                    })
+                  }
+                  className={`py-2 rounded-lg text-xs font-semibold border ${
+                    messageChannel === ch
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                      : 'border-slate-200 text-slate-600 bg-white'
+                  }`}
+                >
+                  {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Dukaan: <strong>Kathua Fresh</strong> • Har message ke end mein order link jayega.
+          </p>
         </div>
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-2">

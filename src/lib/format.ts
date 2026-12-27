@@ -1,5 +1,12 @@
 import { InterestPolicySnapshot } from './interest/types';
 
+export type MessageLanguage = 'english' | 'hindi' | 'hinglish';
+export type MessageChannel = 'whatsapp' | 'sms';
+
+export const SHOP_DISPLAY_NAME = 'Kathua Fresh';
+export const SHOP_WEBSITE_URL = 'https://premiumstorekathua.shop';
+export const MESSAGE_FOOTER = `Order ke liye: ${SHOP_WEBSITE_URL} - ${SHOP_DISPLAY_NAME}`;
+
 export function formatRupees(paise: number): string {
   const isNeg = paise < 0;
   const abs = Math.abs(paise) / 100;
@@ -28,23 +35,92 @@ export function todayIST(): string {
   return ist.toISOString().slice(0, 10);
 }
 
+export function buildEntryMessage(params: {
+  language?: MessageLanguage;
+  partyName: string;
+  direction: 'gave' | 'got';
+  amountPaise: number;
+  balancePaise: number;
+}): string {
+  const { language = 'hinglish', partyName, direction, amountPaise, balancePaise } = params;
+  const amt = formatRupees(amountPaise);
+  const bal = formatRupees(Math.max(0, balancePaise));
+  const isClear = balancePaise <= 0;
+
+  if (language === 'english') {
+    if (direction === 'got') {
+      return isClear
+        ? `Hello ${partyName}, we have received ${amt}. Your account is now clear. Thank you! ${MESSAGE_FOOTER}`
+        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}. Thank you! ${MESSAGE_FOOTER}`;
+    }
+    return isClear
+      ? `Your account is now clear. Thank you! ${MESSAGE_FOOTER}`
+      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}. ${MESSAGE_FOOTER}`;
+  }
+
+  if (language === 'hindi') {
+    if (direction === 'got') {
+      return isClear
+        ? `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`
+        : `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। अब आपका बाकी बैलेंस ${bal} है। धन्यवाद! ${MESSAGE_FOOTER}`;
+    }
+    return isClear
+      ? `आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`
+      : `नमस्ते ${partyName} जी, आपके खाते में ${amt} की एंट्री हुई है। अब आपका कुल बाकी बैलेंस ${bal} है। ${MESSAGE_FOOTER}`;
+  }
+
+  // Default: hinglish
+  if (direction === 'got') {
+    return isClear
+      ? `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`
+      : `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Ab aapka baaki balance ${bal} hai. Dhanyavaad! ${MESSAGE_FOOTER}`;
+  }
+  return isClear
+    ? `Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`
+    : `Namaste ${partyName} ji, aapke khate mein ${amt} ki entry hui hai. Ab aapka kul baaki balance ${bal} hai. ${MESSAGE_FOOTER}`;
+}
+
+export function buildReminderMessage(params: {
+  language?: MessageLanguage;
+  partyName: string;
+  balancePaise: number;
+}): string {
+  const { language = 'hinglish', partyName, balancePaise } = params;
+  const bal = formatRupees(Math.max(0, balancePaise));
+
+  if (balancePaise <= 0) {
+    if (language === 'english') return `Your account is now clear. Thank you! ${MESSAGE_FOOTER}`;
+    if (language === 'hindi') return `आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`;
+    return `Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`;
+  }
+
+  if (language === 'english') {
+    return `Hello ${partyName}, you have a pending balance of ${bal}. Please make the payment soon. ${MESSAGE_FOOTER}`;
+  }
+  if (language === 'hindi') {
+    return `नमस्ते ${partyName} जी, आपके खाते में ${bal} बाकी है। कृपया जल्द भुगतान कर दें। ${MESSAGE_FOOTER}`;
+  }
+  return `Namaste ${partyName} ji, aapke khate mein ${bal} baaki hai. Kripya jald payment kar dein. ${MESSAGE_FOOTER}`;
+}
+
 export function buildWhatsAppReceiptText(params: {
   customerName: string;
-  shopName: string;
+  shopName?: string;
   amountPaise: number;
   entryDate: string;
   interestFreeTill: string;
   policy: InterestPolicySnapshot;
   customerLink: string;
 }): string {
-  const { customerName, shopName, amountPaise, entryDate, interestFreeTill, policy, customerLink } = params;
+  const { customerName, amountPaise, entryDate, interestFreeTill, policy, customerLink } = params;
 
   if (!policy.interestEnabled) {
     return [
       `Namaste ${customerName} ji,`,
-      `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${shopName}.`,
+      `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${SHOP_DISPLAY_NAME}.`,
       `Bhugtan ki antim tareekh: ${formatDateIN(interestFreeTill)}.`,
       `Apna hisaab dekhein aur UPI se pay karein: ${customerLink}`,
+      MESSAGE_FOOTER,
     ].join('\n');
   }
 
@@ -52,33 +128,46 @@ export function buildWhatsAppReceiptText(params: {
 
   return [
     `Namaste ${customerName} ji,`,
-    `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${shopName}.`,
+    `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${SHOP_DISPLAY_NAME}.`,
     `Bhugtan ki antim tareekh: ${formatDateIN(interestFreeTill)}. Is tareekh tak koi byaaj nahi.`,
     `Iske baad ${rateText} byaaj lagega.`,
     `Apna hisaab dekhein aur UPI se pay karein: ${customerLink}`,
+    MESSAGE_FOOTER,
   ].join('\n');
 }
 
-export function buildWhatsAppUrl(phone: string, text: string): string {
+export function normalizeIndianPhone(phone: string): string {
   const cleanPhone = phone.replace(/\D/g, '');
-  const withCountry = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+  if (!cleanPhone) return '';
+  return cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
+}
+
+export function buildWhatsAppUrl(phone: string, text: string): string {
+  const withCountry = normalizeIndianPhone(phone);
   return `https://wa.me/${withCountry}?text=${encodeURIComponent(text)}`;
+}
+
+export function buildSmsUrl(phone: string, text: string): string {
+  const withCountry = normalizeIndianPhone(phone);
+  const target = withCountry ? `+${withCountry}` : '';
+  return `sms:${target}?body=${encodeURIComponent(text)}`;
 }
 
 export function buildUpiDeepLink(params: {
   upiId: string;
-  shopName: string;
+  shopName?: string;
   amountPaise: number;
   note?: string;
 }): string {
-  const { upiId, shopName, amountPaise, note } = params;
-  const am = (amountPaise / 100).toFixed(2);
+  const { upiId, shopName = SHOP_DISPLAY_NAME, amountPaise, note } = params;
   const query = new URLSearchParams({
     pa: upiId,
     pn: shopName,
-    am,
     cu: 'INR',
     tn: note || `Udhaar payment - ${shopName}`,
   });
+  if (amountPaise > 0) {
+    query.set('am', (amountPaise / 100).toFixed(2));
+  }
   return `upi://pay?${query.toString()}`;
 }

@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildWhatsAppUrl } from '@/lib/format';
+import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage } from '@/lib/format';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
 import { InstallPromptBanner } from './InstallPromptBanner';
@@ -262,7 +262,11 @@ export function DashboardClient() {
             </div>
             <div className="space-y-1.5">
               {dueToday.slice(0, 3).map(({ party, balance, trust }) => {
-                const msg = `Namaste ${party.name} ji, ${activeBook.shopName} par aapka ${formatRupees(balance.totalDuePaise)} baaki hai. Kripya aaj bhugtan karein.`;
+                const msg = buildReminderMessage({
+                  language: party.messageLanguage ?? 'hinglish',
+                  partyName: party.name,
+                  balancePaise: balance.totalDuePaise,
+                });
                 return (
                   <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100">
                     <div className="min-w-0 pr-2">

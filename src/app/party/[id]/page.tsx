@@ -17,15 +17,27 @@ import {
   Mic,
   Square,
   Printer,
+  Copy,
+  Download,
+  QrCode,
+  FileSpreadsheet,
+  Send,
   X,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import {
   formatRupees,
   formatDateIN,
   todayIST,
-  buildWhatsAppReceiptText,
+  buildEntryMessage,
+  buildReminderMessage,
   buildWhatsAppUrl,
+  buildSmsUrl,
+  buildUpiDeepLink,
+  SHOP_DISPLAY_NAME,
+  MESSAGE_FOOTER,
+  MessageLanguage,
 } from '@/lib/format';
 import { computeInterestFreeTill } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
@@ -54,6 +66,9 @@ function PartyLedgerContent() {
     hydrateFromServer,
     syncStatus,
     pendingSyncCount,
+    auditLogs,
+    autoSendMessage,
+    messageChannel,
   } = useUdhaarStore();
 
   const party = parties.find((p) => p.id === id);
@@ -70,6 +85,17 @@ function PartyLedgerContent() {
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const [sendWa, setSendWa] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
+
+  const [reminderModal, setReminderModal] = useState(false);
+  const [reminderDraft, setReminderDraft] = useState('');
+  const [reminderLang, setReminderLang] = useState<MessageLanguage>('hinglish');
+
+  const [requestMoneyModal, setRequestMoneyModal] = useState(false);
+  const [qrAmountRs, setQrAmountRs] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [copiedUpi, setCopiedUpi] = useState(false);
+
+  const [noPhoneNotice, setNoPhoneNotice] = useState<string | null>(null);
 
   const [waiverModal, setWaiverModal] = useState(false);
   const [waiverRs, setWaiverRs] = useState('');
@@ -89,12 +115,20 @@ function PartyLedgerContent() {
   const [epPhone, setEpPhone] = useState('');
   const [epLimit, setEpLimit] = useState('');
   const [epInterest, setEpInterest] = useState(true);
+  const [epLang, setEpLang] = useState<MessageLanguage>('hinglish');
   const [deletePartyConfirm, setDeletePartyConfirm] = useState(false);
 
-  const [lastReceiptUrl, setLastReceiptUrl] = useState<string | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<{ url: string; channel: 'whatsapp' | 'sms' } | null>(null);
 
   const isAnyModalOpen = Boolean(
-    entryModal || waiverModal || editingTxId || voidingTxId || deletingTxId || editPartyModal
+    entryModal ||
+      waiverModal ||
+      editingTxId ||
+      voidingTxId ||
+      deletingTxId ||
+      editPartyModal ||
+      reminderModal ||
+      requestMoneyModal
   );
 
   useEffect(() => {
@@ -134,6 +168,63 @@ function PartyLedgerContent() {
     [transactions, id]
   );
 
+  const runningLedgerRows = useMemo(() => {
+    const sortedAsc = [...partyTxs].sort(
+      (a, b) => a.entryDate.localeCompare(b.entryDate) || a.createdAt.localeCompare(b.createdAt)
+    );
+    const creditDir = party?.type === 'supplier' ? 'got' : 'gave';
+    let running = 0;
+    return sortedAsc.map((tx) => {
+      if (!tx.isVoid) {
+        running += tx.direction === creditDir ? tx.amountPaise : -tx.amountPaise;
+      }
+      return { tx, balancePaise: running };
+    });
+  }, [partyTxs, party?.type]);
+
+  const partyMessageLogs = useMemo(
+    () =>
+      auditLogs
+        .filter(
+          (l) =>
+            l.entityId === id && (l.action === 'MESSAGE_SENT' || l.action === 'REMINDER_SENT')
+        )
+        .slice(0, 5),
+    [auditLogs, id]
+  );
+
+  const qrAmountPaise = Math.max(0, Math.round((Number(qrAmountRs) || 0) * 100));
+  const upiDeepLink = useMemo(
+    () =>
+      book.upiId
+        ? buildUpiDeepLink({
+            upiId: book.upiId,
+            shopName: SHOP_DISPLAY_NAME,
+            amountPaise: qrAmountPaise,
+            note: `Udhaar - ${party?.name ?? 'Customer'}`,
+          })
+        : '',
+    [book.upiId, qrAmountPaise, party?.name]
+  );
+
+  useEffect(() => {
+    if (!requestMoneyModal || !upiDeepLink) {
+      setQrDataUrl('');
+      return;
+    }
+    let active = true;
+    QRCode.toDataURL(upiDeepLink, { width: 280, margin: 2 })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestMoneyModal, upiDeepLink]);
+
   if (!party || !balance) {
     return (
       <div className="p-6 text-center">
@@ -172,29 +263,45 @@ function PartyLedgerContent() {
     if (!entryModal || newAmountPaise <= 0) return;
     if (wouldExceedLimit && !limitOverrideReason.trim()) return;
 
+    const direction = entryModal;
     const tx = addTransaction({
       bookId: book.id,
       partyId: party.id,
-      direction: entryModal,
+      direction,
       amountPaise: newAmountPaise,
       entryDate,
       note: note.trim() || undefined,
       billPhotoUrl,
       voiceNoteUrl,
-      paymentMode: entryModal === 'got' ? paymentMode : undefined,
+      paymentMode: direction === 'got' ? paymentMode : undefined,
     });
 
-    if (sendWa && party.phone && !party.reminderOptOut && entryModal === 'gave') {
-      const text = buildWhatsAppReceiptText({
-        customerName: party.name,
-        shopName: book.shopName,
-        amountPaise: tx.amountPaise,
-        entryDate: tx.entryDate,
-        interestFreeTill: tx.interestFreeTill,
-        policy: tx.policySnapshot,
-        customerLink: customerViewUrl,
-      });
-      setLastReceiptUrl(buildWhatsAppUrl(party.phone, text));
+    setNoPhoneNotice(null);
+    if (sendWa) {
+      const hasPhone = Boolean(party.phone?.replace(/\D/g, ''));
+      if (!hasPhone) {
+        setNoPhoneNotice('Message skip ho gaya: is party ka number nahi hai.');
+      } else {
+        const updatedBalance = useUdhaarStore.getState().getPartyBalance(party.id).totalDuePaise;
+        const msg = buildEntryMessage({
+          language: party.messageLanguage ?? 'hinglish',
+          partyName: party.name,
+          direction,
+          amountPaise: tx.amountPaise,
+          balancePaise: updatedBalance,
+        });
+        const url =
+          messageChannel === 'sms'
+            ? buildSmsUrl(party.phone, msg)
+            : buildWhatsAppUrl(party.phone, msg);
+        logReminder(book.id, party.id, party.name, messageChannel, 'entry');
+        setLastReceipt({ url, channel: messageChannel });
+        if (messageChannel === 'sms') {
+          window.location.href = url;
+        } else {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      }
     }
 
     setAmountRs('');
@@ -227,19 +334,97 @@ function PartyLedgerContent() {
     setWaiverModal(false);
   };
 
-  const handleManualReminder = () => {
-    const hasInterest = effectivePolicy.interestEnabled && balance.interestPaise > 0;
-    const text = hasInterest
-      ? `Namaste ${party.name} ji, ${book.shopName} par aapka kul udhaar ${formatRupees(balance.totalDuePaise)} (Principal: ${formatRupees(balance.principalPaise)}, Byaaj: ${formatRupees(balance.interestPaise)}) baaki hai. Kripya jald bhugtan karein: ${customerViewUrl}`
-      : `Namaste ${party.name} ji, ${book.shopName} par aapki payment (${formatRupees(balance.totalDuePaise)}) late/pending hai. Kripya jald bhugtan karein: ${customerViewUrl}`;
-    logReminder(book.id, party.id, party.name, 'whatsapp');
-    window.open(buildWhatsAppUrl(party.phone, text), '_blank');
+  const openReminderModal = () => {
+    const lang: MessageLanguage = party.messageLanguage ?? 'hinglish';
+    setReminderLang(lang);
+    setReminderDraft(
+      buildReminderMessage({
+        language: lang,
+        partyName: party.name,
+        balancePaise: balance.totalDuePaise,
+      })
+    );
+    setReminderModal(true);
+  };
+
+  const openRequestMoneyModal = () => {
+    setQrAmountRs(balance.totalDuePaise > 0 ? String(balance.totalDuePaise / 100) : '');
+    setCopiedUpi(false);
+    setRequestMoneyModal(true);
+  };
+
+  const handleDownloadLedgerCsv = () => {
+    const rows = [
+      ['Shop', SHOP_DISPLAY_NAME, 'Party', party.name, 'Phone', party.phone || ''],
+      ['Naam', 'Date', 'Entry', 'Note', 'Amount (Rs)', 'Balance (Rs)', 'Mode', 'Status'],
+      ...runningLedgerRows.map(({ tx, balancePaise }) => [
+        party.name,
+        tx.entryDate,
+        tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
+        tx.note ?? '',
+        (tx.amountPaise / 100).toFixed(2),
+        (balancePaise / 100).toFixed(2),
+        tx.paymentMode ?? '-',
+        tx.isVoid ? 'Voided' : 'Active',
+      ]),
+    ];
+    const csv =
+      '\uFEFF' +
+      rows
+        .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'party';
+    a.download = `${safeName}-ledger-${todayIST()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50 pb-44">
+      {/* Print-only PDF Statement Header & Table */}
+      <div className="hidden print:block p-6 text-slate-900 bg-white">
+        <div className="flex items-start justify-between border-b border-slate-300 pb-3 mb-4">
+          <div>
+            <h1 className="text-xl font-extrabold">{SHOP_DISPLAY_NAME}</h1>
+            <p className="text-xs text-slate-600">Ledger Statement — {party.name}</p>
+            {party.phone && <p className="text-xs text-slate-600">Phone: {party.phone}</p>}
+          </div>
+          <div className="text-right text-xs">
+            <p>Date: {formatDateIN(todayIST())}</p>
+            <p className="font-bold text-sm mt-1">Balance: {formatRupees(balance.totalDuePaise)}</p>
+          </div>
+        </div>
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="border-b border-slate-300 text-left">
+              <th className="py-1.5">Date</th>
+              <th className="py-1.5">Entry</th>
+              <th className="py-1.5">Note</th>
+              <th className="py-1.5 text-right">Amount</th>
+              <th className="py-1.5 text-right">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runningLedgerRows.map(({ tx, balancePaise }) => (
+              <tr key={tx.id} className={`border-b border-slate-200 ${tx.isVoid ? 'line-through text-slate-400' : ''}`}>
+                <td className="py-1.5">{formatDateIN(tx.entryDate)}</td>
+                <td className="py-1.5">{tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}</td>
+                <td className="py-1.5">{tx.note ?? '-'}</td>
+                <td className="py-1.5 text-right">{formatRupees(tx.amountPaise)}</td>
+                <td className="py-1.5 text-right">{formatRupees(balancePaise)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="text-[11px] text-slate-500 mt-6">{MESSAGE_FOOTER}</p>
+      </div>
+
       {/* Top Bar */}
-      <header className="bg-teal-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm">
+      <header className="bg-teal-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm print:hidden">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2.5">
             <Link href="/" className="p-1.5 -ml-1.5 rounded-lg hover:bg-teal-600">
@@ -264,6 +449,7 @@ function PartyLedgerContent() {
                 setEpPhone(party.phone);
                 setEpLimit(party.creditLimitPaise ? String(party.creditLimitPaise / 100) : '');
                 setEpInterest(party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled);
+                setEpLang(party.messageLanguage ?? 'hinglish');
                 setEditPartyModal(true);
               }}
               className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
@@ -320,24 +506,31 @@ function PartyLedgerContent() {
             </div>
           </div>
 
-          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+          <div className="mt-3 pt-2.5 border-t border-slate-100 grid grid-cols-2 gap-2">
             <button
-              onClick={handleManualReminder}
-              className="flex-1 flex items-center justify-center gap-1.5 py-1.5 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-semibold hover:bg-emerald-100"
+              onClick={openReminderModal}
+              className="flex items-center justify-center gap-1.5 py-2 bg-emerald-50 text-emerald-700 rounded-lg text-xs font-semibold hover:bg-emerald-100"
             >
               <MessageCircle className="h-3.5 w-3.5" />
-              WhatsApp Reminder
+              Send Reminder
             </button>
-            {balance.interestPaise > 0 && (
-              <button
-                onClick={() => setWaiverModal(true)}
-                className="flex items-center justify-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100"
-              >
-                <Percent className="h-3.5 w-3.5" />
-                Waive Byaaj
-              </button>
-            )}
+            <button
+              onClick={openRequestMoneyModal}
+              className="flex items-center justify-center gap-1.5 py-2 bg-slate-900 text-white rounded-lg text-xs font-semibold hover:bg-slate-800"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              Request Money
+            </button>
           </div>
+          {balance.interestPaise > 0 && (
+            <button
+              onClick={() => setWaiverModal(true)}
+              className="mt-2 w-full flex items-center justify-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100"
+            >
+              <Percent className="h-3.5 w-3.5" />
+              Waive Byaaj
+            </button>
+          )}
 
           {party.type === 'customer' && (() => {
             const trust = computeTrustScore(party, transactions, balance);
@@ -374,30 +567,62 @@ function PartyLedgerContent() {
         </div>
       </header>
 
-      {/* WhatsApp Receipt Banner after Entry */}
-      {lastReceiptUrl && (
-        <div className="mx-4 mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between">
+      {/* No phone notice */}
+      {noPhoneNotice && (
+        <div className="mx-4 mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-2 print:hidden">
+          <span className="text-xs font-medium text-amber-900">{noPhoneNotice}</span>
+          <button onClick={() => setNoPhoneNotice(null)} className="text-amber-700 p-0.5">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Ready Message Banner after Entry */}
+      {lastReceipt && (
+        <div className="mx-4 mt-3 p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-2 print:hidden">
           <div className="flex items-center gap-2 text-xs text-emerald-900">
             <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-            <span>Entry save ho gayi! WhatsApp receipt bhejein:</span>
+            <span>
+              Entry save ho gayi! {lastReceipt.channel === 'sms' ? 'SMS' : 'WhatsApp'} message ready:
+            </span>
           </div>
           <a
-            href={lastReceiptUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => setLastReceiptUrl(null)}
+            href={lastReceipt.url}
+            target={lastReceipt.channel === 'whatsapp' ? '_blank' : undefined}
+            rel={lastReceipt.channel === 'whatsapp' ? 'noopener noreferrer' : undefined}
+            onClick={() => setLastReceipt(null)}
             className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-semibold shrink-0"
           >
-            Send WhatsApp
+            Send {lastReceipt.channel === 'sms' ? 'SMS' : 'WhatsApp'}
           </a>
         </div>
       )}
 
       {/* Entries List */}
-      <div className="px-4 pt-4 space-y-2.5 flex-1">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-          Ledger History ({partyTxs.length})
-        </h2>
+      <div className="px-4 pt-4 space-y-2.5 flex-1 print:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Ledger History ({partyTxs.length})
+          </h2>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Printer className="h-3 w-3" />
+              PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadLedgerCsv}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50"
+            >
+              <FileSpreadsheet className="h-3 w-3" />
+              Excel
+            </button>
+          </div>
+        </div>
         {partyTxs.map((tx) => (
           <div
             key={tx.id}
@@ -519,16 +744,39 @@ function PartyLedgerContent() {
         ))}
       </div>
 
+      {/* Party Message / Reminder Audit Log */}
+      {partyMessageLogs.length > 0 && (
+        <div className="mx-4 mt-4 bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5 print:hidden">
+          <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Message / Reminder History
+          </h3>
+          {partyMessageLogs.map((l) => (
+            <div key={l.id} className="text-[11px] text-slate-600 flex items-center justify-between gap-2">
+              <span className="truncate">{l.details}</span>
+              <span className="text-[10px] text-slate-400 shrink-0">
+                {new Date(l.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Bottom Action Bar: Maine Diya / Maine Liya */}
-      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3">
+      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
         <button
-          onClick={() => setEntryModal('gave')}
+          onClick={() => {
+            setSendWa(autoSendMessage);
+            setEntryModal('gave');
+          }}
           className="py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
         >
           Maine Diya (₹)
         </button>
         <button
-          onClick={() => setEntryModal('got')}
+          onClick={() => {
+            setSendWa(autoSendMessage);
+            setEntryModal('got');
+          }}
           className="py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
         >
           Maine Liya (₹)
@@ -707,17 +955,15 @@ function PartyLedgerContent() {
                 </div>
               )}
 
-              {entryModal === 'gave' && (
-                <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={sendWa}
-                    onChange={(e) => setSendWa(e.target.checked)}
-                    className="rounded text-teal-600"
-                  />
-                  Save ke baad WhatsApp receipt bhejein
-                </label>
-              )}
+              <label className="flex items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={sendWa}
+                  onChange={(e) => setSendWa(e.target.checked)}
+                  className="rounded accent-emerald-600"
+                />
+                Message bhejo ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
+              </label>
 
               <button
                 type="submit"
@@ -941,6 +1187,7 @@ function PartyLedgerContent() {
                     ...(party.interestOverride ?? {}),
                     interestEnabled: epInterest,
                   },
+                  messageLanguage: epLang,
                 });
                 setEditPartyModal(false);
               }}
@@ -976,6 +1223,27 @@ function PartyLedgerContent() {
                   onChange={(e) => setEpLimit(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  SMS & WhatsApp Language
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['hinglish', 'hindi', 'english'] as const).map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => setEpLang(lang)}
+                      className={`py-2 rounded-lg text-xs font-semibold border capitalize ${
+                        epLang === lang
+                          ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {lang}
+                    </button>
+                  ))}
+                </div>
               </div>
               <label className="flex items-center justify-between text-xs font-semibold text-slate-800">
                 <span>Byaaj (Interest) Enabled</span>
@@ -1038,6 +1306,207 @@ function PartyLedgerContent() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Send Reminder Modal */}
+      {reminderModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4 print:hidden">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Send Reminder</h2>
+              <button onClick={() => setReminderModal(false)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(['hinglish', 'hindi', 'english'] as const).map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => {
+                    setReminderLang(lang);
+                    setReminderDraft(
+                      buildReminderMessage({
+                        language: lang,
+                        partyName: party.name,
+                        balancePaise: balance.totalDuePaise,
+                      })
+                    );
+                  }}
+                  className={`py-1.5 rounded-lg text-xs font-semibold border capitalize ${
+                    reminderLang === lang
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                      : 'border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {lang}
+                </button>
+              ))}
+            </div>
+
+            <textarea
+              rows={4}
+              value={reminderDraft}
+              onChange={(e) => setReminderDraft(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm"
+            />
+
+            {!party.phone?.replace(/\D/g, '') ? (
+              <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Is party ka number nahi hai.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    logReminder(book.id, party.id, party.name, 'whatsapp', 'reminder');
+                    window.open(buildWhatsAppUrl(party.phone, reminderDraft), '_blank', 'noopener,noreferrer');
+                    setReminderModal(false);
+                  }}
+                  className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  WhatsApp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    logReminder(book.id, party.id, party.name, 'sms', 'reminder');
+                    window.location.href = buildSmsUrl(party.phone, reminderDraft);
+                    setReminderModal(false);
+                  }}
+                  className="py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <Send className="h-4 w-4" />
+                  SMS
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Request Money / UPI QR Modal */}
+      {requestMoneyModal && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4 print:hidden">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Request Money (UPI QR)</h2>
+              <button onClick={() => setRequestMoneyModal(false)} className="p-1 text-slate-400">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {!book.upiId ? (
+              <div className="text-center py-6 space-y-3">
+                <p className="text-xs text-slate-600">
+                  Pehle Settings mein apna UPI ID save karein.
+                </p>
+                <Link
+                  href="/settings"
+                  onClick={() => setRequestMoneyModal(false)}
+                  className="inline-block px-4 py-2 bg-emerald-600 text-white rounded-xl text-xs font-semibold"
+                >
+                  Settings Kholein
+                </Link>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Amount (₹, optional)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={qrAmountRs}
+                    onChange={(e) => setQrAmountRs(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-base font-bold"
+                  />
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col items-center gap-2">
+                  <div className="text-xs font-bold text-slate-900">{SHOP_DISPLAY_NAME}</div>
+                  {qrDataUrl && (
+                    <img
+                      src={qrDataUrl}
+                      alt="UPI Payment QR"
+                      className="h-48 w-48 rounded-xl border border-slate-200 bg-white"
+                    />
+                  )}
+                  <div className="text-xs font-mono text-slate-700">{book.upiId}</div>
+                  {qrAmountPaise > 0 && (
+                    <div className="text-sm font-extrabold text-emerald-700">
+                      {formatRupees(qrAmountPaise)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard?.writeText(book.upiId);
+                      setCopiedUpi(true);
+                      setTimeout(() => setCopiedUpi(false), 2000);
+                    }}
+                    className="py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold flex flex-col items-center gap-1"
+                  >
+                    <Copy className="h-4 w-4" />
+                    <span>{copiedUpi ? 'Copied ✓' : 'Copy UPI'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!qrDataUrl}
+                    onClick={() => {
+                      if (!qrDataUrl) return;
+                      const a = document.createElement('a');
+                      a.href = qrDataUrl;
+                      a.download = `kathua-fresh-upi-qr.png`;
+                      a.click();
+                    }}
+                    className="py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 rounded-xl text-xs font-semibold flex flex-col items-center gap-1"
+                  >
+                    <Download className="h-4 w-4" />
+                    <span>Download QR</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const shareText = `Namaste ${party.name} ji, ${SHOP_DISPLAY_NAME} par payment ke liye UPI ID: ${book.upiId}${qrAmountPaise > 0 ? ` | Amount: ${formatRupees(qrAmountPaise)}` : ''}. ${MESSAGE_FOOTER}`;
+                      logReminder(book.id, party.id, party.name, 'whatsapp', 'share');
+                      if (navigator.share) {
+                        try {
+                          if (qrDataUrl) {
+                            const blob = await (await fetch(qrDataUrl)).blob();
+                            const file = new File([blob], 'kathua-fresh-upi-qr.png', { type: 'image/png' });
+                            if (navigator.canShare?.({ files: [file] })) {
+                              await navigator.share({ title: SHOP_DISPLAY_NAME, text: shareText, files: [file] });
+                              return;
+                            }
+                          }
+                          await navigator.share({ title: SHOP_DISPLAY_NAME, text: shareText });
+                          return;
+                        } catch {
+                          // Fallback to WhatsApp below if share dismissed/failed
+                        }
+                      }
+                      if (party.phone?.replace(/\D/g, '')) {
+                        window.open(buildWhatsAppUrl(party.phone, shareText), '_blank', 'noopener,noreferrer');
+                      }
+                    }}
+                    className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold flex flex-col items-center gap-1"
+                  >
+                    <Share2 className="h-4 w-4" />
+                    <span>Share</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

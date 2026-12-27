@@ -10,7 +10,7 @@ import {
   PaymentEvent,
   WaiverEvent,
 } from '@/lib/interest/types';
-import { todayIST } from '@/lib/format';
+import { todayIST, MessageLanguage, MessageChannel } from '@/lib/format';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
 
@@ -43,6 +43,7 @@ export interface Party {
   creditLimitPaise?: number;
   interestOverride?: Partial<InterestPolicySnapshot> | null;
   reminderOptOut: boolean;
+  messageLanguage?: MessageLanguage;
   publicToken: string;
   promiseDate?: string;
   guarantorName?: string;
@@ -233,8 +234,11 @@ interface UdhaarState {
   lastSyncAt: string | null;
   pendingSyncCount: number;
   isModalOpen: boolean;
+  autoSendMessage: boolean;
+  messageChannel: MessageChannel;
 
   setModalOpen: (open: boolean) => void;
+  setMessageSettings: (settings: { autoSendMessage: boolean; messageChannel: MessageChannel }) => void;
   hydrateFromServer: () => Promise<void>;
   setActiveBook: (bookId: string) => void;
   setRole: (role: UserRole) => void;
@@ -249,11 +253,18 @@ interface UdhaarState {
       phone: string;
       creditLimitPaise?: number;
       interestOverride?: Partial<InterestPolicySnapshot> | null;
+      messageLanguage?: MessageLanguage;
     }
   ) => void;
   deleteParty: (partyId: string) => void;
   archiveParty: (partyId: string, archived: boolean) => void;
-  logReminder: (bookId: string, partyId: string, partyName: string, channel: 'whatsapp' | 'sms') => void;
+  logReminder: (
+    bookId: string,
+    partyId: string,
+    partyName: string,
+    channel: MessageChannel,
+    kind?: 'reminder' | 'entry' | 'share'
+  ) => void;
   setPromiseDate: (partyId: string, promiseDate: string) => void;
   addTransaction: (tx: {
     bookId: string;
@@ -403,8 +414,12 @@ export const useUdhaarStore = create<UdhaarState>()(
       lastSyncAt: null,
       pendingSyncCount: 0,
       isModalOpen: false,
+      autoSendMessage: true,
+      messageChannel: 'whatsapp',
 
       setModalOpen: (open) => set({ isModalOpen: open }),
+      setMessageSettings: ({ autoSendMessage, messageChannel }) =>
+        set({ autoSendMessage, messageChannel }),
 
       hydrateFromServer: async () => {
         const currentPending = readOfflineQueue().length;
@@ -459,18 +474,23 @@ export const useUdhaarStore = create<UdhaarState>()(
         managerWaiverLimitPaise: Number(b.manager_waiver_limit_paise ?? 50000),
       }));
 
-      const parties: Party[] = (data.parties ?? []).map((p: Record<string, unknown>) => ({
-        id: String(p.id),
-        bookId: String(p.book_id),
-        type: p.type as 'customer' | 'supplier',
-        name: String(p.name),
-        phone: String(p.phone ?? ''),
-        address: p.address ? String(p.address) : undefined,
-        creditLimitPaise: p.credit_limit_paise ? Number(p.credit_limit_paise) : undefined,
-        interestOverride: (p.interest_override as Partial<InterestPolicySnapshot>) ?? null,
-        reminderOptOut: Boolean(p.reminder_opt_out),
-        publicToken: String(p.id),
-      }));
+      const existingPartyMap = new Map(get().parties.map((p) => [p.id, p]));
+      const parties: Party[] = (data.parties ?? []).map((p: Record<string, unknown>) => {
+        const prev = existingPartyMap.get(String(p.id));
+        return {
+          id: String(p.id),
+          bookId: String(p.book_id),
+          type: p.type as 'customer' | 'supplier',
+          name: String(p.name),
+          phone: String(p.phone ?? ''),
+          address: p.address ? String(p.address) : undefined,
+          creditLimitPaise: p.credit_limit_paise ? Number(p.credit_limit_paise) : undefined,
+          interestOverride: (p.interest_override as Partial<InterestPolicySnapshot>) ?? null,
+          reminderOptOut: Boolean(p.reminder_opt_out),
+          messageLanguage: prev?.messageLanguage ?? 'hinglish',
+          publicToken: String(p.id),
+        };
+      });
 
       const transactions: Transaction[] = (data.transactions ?? []).map((t: Record<string, unknown>) => ({
         id: String(t.id),
@@ -696,19 +716,26 @@ export const useUdhaarStore = create<UdhaarState>()(
       };
     }),
 
-  logReminder: (bookId, partyId, partyName, channel) =>
+  logReminder: (bookId, partyId, partyName, channel, kind = 'reminder') =>
     set((s) => {
+      const label =
+        kind === 'entry'
+          ? 'entry message'
+          : kind === 'share'
+          ? 'UPI payment request'
+          : 'payment reminder';
+      const action = kind === 'entry' ? 'MESSAGE_SENT' : 'REMINDER_SENT';
       const audit = {
         id: `log-${Date.now()}`,
         bookId,
         actorName: `User (${s.currentRole})`,
-        action: 'REMINDER_SENT',
+        action,
         entityType: 'party',
         entityId: partyId,
-        details: `Sent ${channel.toUpperCase()} payment reminder to ${partyName}`,
+        details: `Sent ${channel.toUpperCase()} ${label} to ${partyName} (${new Date().toLocaleString('en-IN')})`,
         createdAt: new Date().toISOString(),
       };
-      syncToServer('LOG_REMINDER', { partyId, channel }, audit);
+      syncToServer('LOG_REMINDER', { partyId, channel, kind }, audit);
       return {
         auditLogs: [audit, ...s.auditLogs],
       };
@@ -975,6 +1002,8 @@ export const useUdhaarStore = create<UdhaarState>()(
         transactions: state.transactions,
         adjustments: state.adjustments,
         auditLogs: state.auditLogs,
+        autoSendMessage: state.autoSendMessage,
+        messageChannel: state.messageChannel,
       }),
     }
   )
