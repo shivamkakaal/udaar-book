@@ -58,8 +58,7 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
-    const maxWaitMs = useUdhaarStore.getState().parties.length > 0 ? 0 : 1500;
-    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), maxWaitMs);
+    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 2000);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer(true);
@@ -111,9 +110,8 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Render cached parties immediately (0ms) when present; only show loading skeleton on empty initial load up to 1.5s
-  const showInitialLoading =
-    parties.length === 0 && !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
+  // Wait up to 2s for initial online server sync so stale data never flashes before fresh totals arrive
+  const showInitialLoading = !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
@@ -139,10 +137,10 @@ export function DashboardClient() {
       if (party.isArchived || party.isDeleted) continue;
       if (party.type === 'customer') {
         milega += balance.totalDuePaise;
+        if (balance.isOverdue) overdueCount += 1;
       } else {
         denaHai += balance.totalDuePaise;
       }
-      if (balance.isOverdue) overdueCount += 1;
       totalInterest += Math.max(0, balance.interestPaise);
     }
     return { milega, denaHai, overdueCount, totalInterest };
@@ -155,7 +153,7 @@ export function DashboardClient() {
       if (tab === 'you_get' && !(party.type === 'customer' && balance.totalDuePaise > 0)) return false;
       if (tab === 'you_give' && !(party.type === 'supplier' && balance.totalDuePaise > 0)) return false;
       if (tab === 'settled' && balance.totalDuePaise > 0) return false;
-      if (tab === 'overdue' && !balance.isOverdue) return false;
+      if (tab === 'overdue' && !(party.type === 'customer' && balance.isOverdue)) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         return party.name.toLowerCase().includes(q) || party.phone.includes(q);
@@ -368,7 +366,9 @@ export function DashboardClient() {
               </div>
             )}
             <div className="text-[11px] text-rose-700/85 mt-0.5 font-semibold">
-              Paise Lene Hain{!showInitialLoading && totals.totalInterest > 0 ? ` (+${formatRupees(totals.totalInterest)} byaaj)` : ''}
+              Paise Lene Hain
+              {!showInitialLoading && ` • Overdue: ${totals.overdueCount}`}
+              {!showInitialLoading && totals.totalInterest > 0 ? ` (+${formatRupees(totals.totalInterest)} byaaj)` : ''}
             </div>
           </div>
 
@@ -386,7 +386,7 @@ export function DashboardClient() {
             )}
             {!showInitialLoading && (
               <div className="text-[11px] text-emerald-800/85 mt-0.5 font-semibold">
-                You&apos;ll Give • Overdue: {totals.overdueCount}
+                You&apos;ll Give (Suppliers)
               </div>
             )}
           </div>
