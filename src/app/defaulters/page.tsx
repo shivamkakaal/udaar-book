@@ -24,7 +24,7 @@ function DefaultersContent() {
 
   const allPendingCustomers = useMemo(() => {
     return parties
-      .filter((p) => p.bookId === activeBookId && !p.isArchived && p.type === 'customer')
+      .filter((p) => p.bookId === activeBookId && !p.isArchived && !p.isDeleted && p.type === 'customer')
       .map((p) => {
         const balance = getPartyBalance(p.id);
         const trust = computeTrustScore(p, transactions, balance);

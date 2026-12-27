@@ -45,15 +45,32 @@ async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<st
   return inserted.id;
 }
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
     const sb = getAdminClient();
+    const { searchParams } = new URL(req.url);
+    const light = searchParams.get('light') === '1';
+    const auditOnly = searchParams.get('audit') === '1';
+
+    if (auditOnly) {
+      const { data: books } = await sb.from('books').select('id').order('created_at', { ascending: true }).limit(1);
+      const { data: auditLogs, error } = await sb
+        .from('audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(80);
+      if (error) throw error;
+      return NextResponse.json({ books: books ?? [], auditLogs: auditLogs ?? [] });
+    }
+
     const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
       sb.from('parties').select('*').order('created_at', { ascending: true }),
       sb.from('transactions').select('*').order('created_at', { ascending: false }),
       sb.from('adjustments').select('*').order('created_at', { ascending: false }),
-      sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(150),
+      light
+        ? Promise.resolve({ data: [], error: null })
+        : sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(80),
     ]);
 
     if (booksRes.error) throw booksRes.error;
@@ -96,12 +113,16 @@ function buildPartyTags(payload: {
   dueDate?: string;
   promiseDate?: string;
   messageLanguage?: string;
+  isDeleted?: boolean;
+  isArchived?: boolean;
 }): string[] {
   const tags: string[] = [];
   if (payload.gstin) tags.push(`gstin:${payload.gstin}`);
   if (payload.dueDate) tags.push(`due:${payload.dueDate}`);
   if (payload.promiseDate) tags.push(`promise:${payload.promiseDate}`);
   if (payload.messageLanguage) tags.push(`lang:${payload.messageLanguage}`);
+  if (payload.isDeleted) tags.push('deleted_to_bin');
+  else if (payload.isArchived) tags.push('archived_only');
   return tags;
 }
 
@@ -161,7 +182,7 @@ export async function POST(req: Request) {
           credit_limit_paise: payload.creditLimitPaise ?? null,
           interest_override: payload.interestOverride ?? null,
           reminder_opt_out: payload.reminderOptOut ?? false,
-          is_archived: Boolean(payload.isArchived),
+          is_archived: Boolean(payload.isArchived || payload.isDeleted),
         },
         { onConflict: 'id' }
       );
@@ -170,7 +191,17 @@ export async function POST(req: Request) {
       if (!isUuid(payload.partyId)) {
         return NextResponse.json({ error: 'Invalid party UUID' }, { status: 400 });
       }
-      const tags = buildPartyTags(payload);
+      const { data: existing } = await sb
+        .from('parties')
+        .select('tags')
+        .eq('id', payload.partyId)
+        .maybeSingle();
+      const preserved = Array.isArray(existing?.tags)
+        ? (existing.tags as string[]).filter(
+            (t) => t === 'deleted_to_bin' || t === 'archived_only' || t === 'purged_from_ui'
+          )
+        : [];
+      const tags = Array.from(new Set([...buildPartyTags(payload), ...preserved]));
       const { error } = await sb
         .from('parties')
         .update({
@@ -183,12 +214,40 @@ export async function POST(req: Request) {
         })
         .eq('id', payload.partyId);
       if (error) throw error;
-    } else if (type === 'DELETE_PARTY' || type === 'ARCHIVE_PARTY') {
+    } else if (type === 'DELETE_PARTY') {
       if (isUuid(payload.partyId)) {
-        const archived = type === 'DELETE_PARTY' ? true : Boolean(payload.archived);
+        const { data: existing } = await sb
+          .from('parties')
+          .select('tags')
+          .eq('id', payload.partyId)
+          .maybeSingle();
+        const prevTags = Array.isArray(existing?.tags)
+          ? (existing.tags as string[]).filter((t) => t !== 'archived_only' && t !== 'deleted_to_bin')
+          : [];
+        prevTags.push('deleted_to_bin');
         const { error } = await sb
           .from('parties')
-          .update({ is_archived: archived })
+          .update({ is_archived: true, tags: prevTags })
+          .eq('id', payload.partyId);
+        if (error) throw error;
+      }
+    } else if (type === 'ARCHIVE_PARTY') {
+      if (isUuid(payload.partyId)) {
+        const archived = Boolean(payload.archived);
+        const { data: existing } = await sb
+          .from('parties')
+          .select('tags')
+          .eq('id', payload.partyId)
+          .maybeSingle();
+        const prevTags = Array.isArray(existing?.tags)
+          ? (existing.tags as string[]).filter((t) => t !== 'archived_only' && t !== 'deleted_to_bin')
+          : [];
+        if (archived) {
+          prevTags.push('archived_only');
+        }
+        const { error } = await sb
+          .from('parties')
+          .update({ is_archived: archived, tags: prevTags })
           .eq('id', payload.partyId);
         if (error) throw error;
       }

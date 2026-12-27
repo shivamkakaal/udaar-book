@@ -80,7 +80,7 @@ function ReportsContent() {
       .filter((t) => {
         if (t.bookId !== activeBookId || t.archivedFromUi) return false;
         const party = partyMap.get(t.partyId);
-        if (!party || party.isArchived) return false;
+        if (!party || party.isArchived || party.isDeleted) return false;
         if (t.entryDate < dateRange.from || t.entryDate > dateRange.to) return false;
         if (partyFilter !== 'all' && t.partyId !== partyFilter) return false;
         if (txTypeFilter !== 'all' && t.direction !== txTypeFilter) return false;
@@ -126,7 +126,7 @@ function ReportsContent() {
   }, [filteredCashbook]);
 
   const bookCustomers = useMemo(
-    () => parties.filter((p) => p.bookId === activeBookId && p.type === 'customer' && !p.isArchived),
+    () => parties.filter((p) => p.bookId === activeBookId && p.type === 'customer' && !p.isArchived && !p.isDeleted),
     [parties, activeBookId]
   );
 
@@ -355,7 +355,7 @@ function ReportsContent() {
               >
                 <option value="all">All Parties</option>
                 {parties
-                  .filter((p) => p.bookId === activeBookId && !p.isArchived)
+                  .filter((p) => p.bookId === activeBookId && !p.isArchived && !p.isDeleted)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}

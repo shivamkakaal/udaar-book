@@ -154,6 +154,7 @@ function PartyLedgerContent() {
         syncStatus: navigator.onLine ? 'connected' : 'offline',
       });
     }
+    hydrateFromServer();
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'connected' });
       hydrateFromServer();
@@ -1647,17 +1648,19 @@ function PartyLedgerContent() {
             </form>
 
             <div className="mt-4 pt-3 border-t border-slate-200 space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  archiveParty(party.id, !party.isArchived);
-                  setEditPartyModal(false);
-                  if (!party.isArchived) router.push('/');
-                }}
-                className="w-full py-2 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg"
-              >
-                {party.isArchived ? 'Unarchive Party (Wapas Layein)' : 'Archive Party (Hide Karein)'}
-              </button>
+              {!party.isDeleted && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    archiveParty(party.id, !party.isArchived);
+                    setEditPartyModal(false);
+                    if (!party.isArchived) router.push('/');
+                  }}
+                  className="w-full py-2 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg"
+                >
+                  {party.isArchived ? 'Unarchive Party (Wapas Layein)' : 'Archive Party (Hide Karein)'}
+                </button>
+              )}
               {!deletePartyConfirm ? (
                 <button
                   onClick={() => setDeletePartyConfirm(true)}

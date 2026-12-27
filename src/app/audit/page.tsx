@@ -19,7 +19,12 @@ function AuditContent() {
     restoreTransaction,
     purgeTransaction,
     setModalOpen,
+    hydrateFromServer,
   } = useUdhaarStore();
+
+  useEffect(() => {
+    hydrateFromServer();
+  }, [hydrateFromServer]);
 
   const [selectedTab, setSelectedTab] = useState<'audit' | 'recycle' | null>(null);
   const [confirmPurge, setConfirmPurge] = useState<{
@@ -35,7 +40,7 @@ function AuditContent() {
   const tab = selectedTab ?? queryTab;
 
   const logs = auditLogs.filter((l) => l.bookId === activeBookId);
-  const deletedParties = parties.filter((p) => p.bookId === activeBookId && p.isArchived);
+  const deletedParties = parties.filter((p) => p.bookId === activeBookId && Boolean(p.isDeleted));
   const deletedTxs = transactions.filter(
     (t) => t.bookId === activeBookId && (t.isVoid || t.archivedFromUi)
   );
@@ -112,7 +117,7 @@ function AuditContent() {
             {deletedParties.length > 0 && (
               <div className="space-y-2">
                 <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Deleted / Archived Parties ({deletedParties.length})
+                  Deleted Parties ({deletedParties.length})
                 </h2>
                 {deletedParties.map((p) => (
                   <div

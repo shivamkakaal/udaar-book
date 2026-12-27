@@ -1,5 +1,5 @@
-const CACHE_NAME = 'udhaarbook-v2';
-const APP_SHELL = ['/', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
+const CACHE_NAME = 'udhaarbook-v3';
+const APP_SHELL = ['/', '/settings', '/defaulters', '/cashbook', '/reports', '/more', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,6 +26,45 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
+  // For navigations / app pages: fast network with 2.5s timeout fallback to cache so pages never hang
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(async () => {
+          if (settled) return;
+          const cached = (await caches.match(event.request)) || (await caches.match('/'));
+          if (cached) {
+            settled = true;
+            resolve(cached);
+          }
+        }, 2500);
+
+        fetch(event.request)
+          .then((res) => {
+            clearTimeout(timer);
+            if (res.ok) {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            }
+            if (!settled) {
+              settled = true;
+              resolve(res);
+            }
+          })
+          .catch(async () => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              const cached = (await caches.match(event.request)) || (await caches.match('/'));
+              resolve(cached || Response.error());
+            }
+          });
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {
@@ -37,11 +76,7 @@ self.addEventListener('fetch', (event) => {
       })
       .catch(async () => {
         const cached = await caches.match(event.request);
-        if (cached) return cached;
-        if (event.request.mode === 'navigate') {
-          return (await caches.match('/')) || Response.error();
-        }
-        return Response.error();
+        return cached || Response.error();
       })
   );
 });

@@ -18,7 +18,7 @@ function MoreContent() {
   const { books, activeBookId, parties, transactions } = useUdhaarStore();
   const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
   const recycleCount =
-    parties.filter((p) => p.bookId === activeBookId && p.isArchived).length +
+    parties.filter((p) => p.bookId === activeBookId && Boolean(p.isDeleted)).length +
     transactions.filter((t) => t.bookId === activeBookId && (t.isVoid || t.archivedFromUi)).length;
 
   const items = [

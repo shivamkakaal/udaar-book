@@ -58,7 +58,8 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
-    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 3000);
+    const maxWaitMs = useUdhaarStore.getState().parties.length > 0 ? 1500 : 2000;
+    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), maxWaitMs);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer();
@@ -135,7 +136,7 @@ export function DashboardClient() {
     let totalInterest = 0;
 
     for (const { party, balance } of partySummaries) {
-      if (party.isArchived) continue;
+      if (party.isArchived || party.isDeleted) continue;
       if (party.type === 'customer') {
         milega += balance.totalDuePaise;
       } else {
@@ -149,8 +150,8 @@ export function DashboardClient() {
 
   const filtered = useMemo(() => {
     const list = partySummaries.filter(({ party, balance }) => {
-      if (tab === 'archived') return Boolean(party.isArchived);
-      if (party.isArchived) return false;
+      if (tab === 'archived') return Boolean(party.isArchived && !party.isDeleted);
+      if (party.isArchived || party.isDeleted) return false;
       if (tab === 'you_get' && !(party.type === 'customer' && balance.totalDuePaise > 0)) return false;
       if (tab === 'you_give' && !(party.type === 'supplier' && balance.totalDuePaise > 0)) return false;
       if (tab === 'settled' && balance.totalDuePaise > 0) return false;
@@ -490,6 +491,9 @@ export function DashboardClient() {
                     {latestActivity !== '1970-01-01' ? formatDateIN(latestActivity) : 'Naya'}
                     {' • '}
                     {party.type === 'customer' ? 'Customer' : 'Supplier'}
+                    {balance.isOverdue && party.type === 'customer' && trust.pendingDays > 0 && (
+                      <span className="text-rose-600 font-semibold"> • {trust.pendingDays}d pending</span>
+                    )}
                   </div>
                 </div>
 

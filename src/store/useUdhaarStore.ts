@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import {
   computeInterestFreeTill,
   computeLedgerInterest,
+  diffDays,
 } from '@/lib/interest/engine';
 import {
   CreditEntry,
@@ -52,6 +53,7 @@ export interface Party {
   guarantorName?: string;
   guarantorPhone?: string;
   isArchived?: boolean;
+  isDeleted?: boolean;
   createdAt?: string;
 }
 
@@ -205,12 +207,16 @@ function parsePartyTags(tags: unknown): {
   dueDate?: string;
   promiseDate?: string;
   messageLanguage?: MessageLanguage;
+  hasDeletedTag?: boolean;
+  hasArchivedTag?: boolean;
 } {
   if (!Array.isArray(tags)) return {};
   let gstin: string | undefined;
   let dueDate: string | undefined;
   let promiseDate: string | undefined;
   let messageLanguage: MessageLanguage | undefined;
+  let hasDeletedTag = false;
+  let hasArchivedTag = false;
   for (const t of tags) {
     if (typeof t !== 'string') continue;
     if (t.startsWith('gstin:')) gstin = t.slice(6);
@@ -221,9 +227,13 @@ function parsePartyTags(tags: unknown): {
       if (l === 'english' || l === 'hindi' || l === 'hinglish') {
         messageLanguage = l;
       }
+    } else if (t === 'deleted_to_bin') {
+      hasDeletedTag = true;
+    } else if (t === 'archived_only') {
+      hasArchivedTag = true;
     }
   }
-  return { gstin, dueDate, promiseDate, messageLanguage };
+  return { gstin, dueDate, promiseDate, messageLanguage, hasDeletedTag, hasArchivedTag };
 }
 
 interface UdhaarState {
@@ -380,11 +390,14 @@ async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { ok: false, error: 'Internet band hai (Offline)' };
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
     const res = await fetch('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item),
+      signal: controller.signal,
     });
     if (!res.ok) {
       let msg = `Server error (${res.status})`;
@@ -402,6 +415,8 @@ async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?
       ok: false,
       error: err instanceof Error ? err.message : 'Network error',
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -549,10 +564,10 @@ export const useUdhaarStore = create<UdhaarState>()(
           }
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
+          const timer = setTimeout(() => controller.abort(), 5000);
           let res: Response;
           try {
-            res = await fetch('/api/sync', { signal: controller.signal });
+            res = await fetch('/api/sync?light=1', { signal: controller.signal });
           } finally {
             clearTimeout(timer);
           }
@@ -682,7 +697,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           }
 
           if (uploadedMissing) {
-            res = await fetch('/api/sync');
+            res = await fetch('/api/sync?light=1');
             if (res.ok) {
               data = await res.json();
             }
@@ -730,6 +745,10 @@ export const useUdhaarStore = create<UdhaarState>()(
             .map((p: Record<string, unknown>) => {
               const prev = existingPartyMap.get(String(p.id));
               const tagMeta = parsePartyTags(p.tags);
+              const rawArchived = Boolean(p.is_archived);
+              const isDeleted =
+                Boolean(tagMeta.hasDeletedTag) || (rawArchived && !tagMeta.hasArchivedTag);
+              const isArchived = rawArchived && !isDeleted;
               return {
                 id: String(p.id),
                 bookId: String(p.book_id),
@@ -745,7 +764,8 @@ export const useUdhaarStore = create<UdhaarState>()(
                 messageLanguage: tagMeta.messageLanguage ?? prev?.messageLanguage ?? 'hinglish',
                 publicToken: String(p.id),
                 promiseDate: tagMeta.promiseDate ?? prev?.promiseDate,
-                isArchived: Boolean(p.is_archived),
+                isArchived,
+                isDeleted,
                 createdAt: p.created_at ? String(p.created_at) : prev?.createdAt,
               };
             });
@@ -802,17 +822,6 @@ export const useUdhaarStore = create<UdhaarState>()(
             createdBy: 'Owner',
           }));
 
-          const auditLogs: AuditLog[] = (data.auditLogs ?? []).map((l: Record<string, unknown>) => ({
-            id: String(l.id),
-            bookId: String(l.book_id),
-            actorName: String(l.actor_name ?? 'Owner'),
-            action: String(l.action),
-            entityType: String(l.entity_type),
-            entityId: String(l.entity_id ?? ''),
-            details: String(l.reason ?? ''),
-            createdAt: String(l.created_at),
-          }));
-
           const currentActive = get().activeBookId;
           const nextActiveBookId = books.some((b) => b.id === currentActive)
             ? currentActive
@@ -824,7 +833,6 @@ export const useUdhaarStore = create<UdhaarState>()(
             parties,
             transactions,
             adjustments,
-            auditLogs,
             isHydrated: true,
             syncStatus: 'connected',
             syncError: null,
@@ -835,6 +843,24 @@ export const useUdhaarStore = create<UdhaarState>()(
           setTimeout(() => {
             useUdhaarStore.setState({ syncJustCompleted: false });
           }, 4000);
+          // Lazy-load audit logs in background so Home/Settings never wait on audit_logs
+          fetch('/api/sync?audit=1')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((auditData) => {
+              if (!auditData?.auditLogs) return;
+              const logs: AuditLog[] = auditData.auditLogs.map((l: Record<string, unknown>) => ({
+                id: String(l.id),
+                bookId: String(l.book_id),
+                actorName: String(l.actor_name ?? 'Owner'),
+                action: String(l.action),
+                entityType: String(l.entity_type),
+                entityId: String(l.entity_id ?? ''),
+                details: String(l.reason ?? ''),
+                createdAt: String(l.created_at),
+              }));
+              useUdhaarStore.setState({ auditLogs: logs });
+            })
+            .catch(() => {});
         } catch (err) {
           set({
             isHydrated: true,
@@ -1078,7 +1104,9 @@ export const useUdhaarStore = create<UdhaarState>()(
           };
           syncToServer('DELETE_PARTY', { partyId, bookId: party.bookId }, audit);
           return {
-            parties: s.parties.map((p) => (p.id === partyId ? { ...p, isArchived: true } : p)),
+            parties: s.parties.map((p) =>
+              p.id === partyId ? { ...p, isArchived: false, isDeleted: true } : p
+            ),
             auditLogs: [audit, ...s.auditLogs],
           };
         }),
@@ -1099,7 +1127,9 @@ export const useUdhaarStore = create<UdhaarState>()(
           };
           syncToServer('ARCHIVE_PARTY', { partyId, bookId: party.bookId, archived }, audit);
           return {
-            parties: s.parties.map((p) => (p.id === partyId ? { ...p, isArchived: archived } : p)),
+            parties: s.parties.map((p) =>
+              p.id === partyId ? { ...p, isArchived: archived, isDeleted: false } : p
+            ),
             auditLogs: [audit, ...s.auditLogs],
           };
         }),
@@ -1534,9 +1564,21 @@ export const useUdhaarStore = create<UdhaarState>()(
           .filter((_, idx) => ledgerStates[idx].outstandingPrincipalPaise > 0)
           .map((e) => e.dueDate)
           .sort();
+        const openCreditDates = creditEntries
+          .filter((_, idx) => ledgerStates[idx].outstandingPrincipalPaise > 0)
+          .map((e) => e.entryDate)
+          .sort();
 
         const nextDueDate = party.dueDate || openDueDates[0] || null;
-        const isOverdue = nextDueDate !== null && nextDueDate < asOfDate && totalDuePaise > 0;
+        const oldestUnpaidDate = openCreditDates[0] ?? null;
+        const oldestPendingDays =
+          oldestUnpaidDate && totalDuePaise > 0
+            ? Math.max(0, diffDays(oldestUnpaidDate, asOfDate))
+            : 0;
+        const isOverdue =
+          totalDuePaise > 0 &&
+          ((nextDueDate !== null && nextDueDate < asOfDate) ||
+            (party.type === 'customer' && oldestPendingDays >= 16));
         const isOverLimit =
           party.creditLimitPaise !== undefined &&
           party.creditLimitPaise > 0 &&
