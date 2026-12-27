@@ -255,17 +255,17 @@ export function DashboardClient() {
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
-      {/* Clean Top Header: Book Name, Sync Status, Settings Icon */}
+      {/* Clean Top Header: Book Name, Settings Icon, Sync Status Row */}
       <header className="bg-white px-4 pt-4 pb-4 border-b border-slate-100">
-        <div className="flex items-center justify-between gap-2 mb-3.5">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <img
               src="/logo.jpg"
               alt="UdhaarBook"
               className="h-9 w-9 rounded-xl object-cover border border-slate-200 shadow-xs shrink-0"
             />
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold tracking-tight text-slate-900">
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-extrabold tracking-tight text-slate-900 truncate">
                 Udhaar<span className="text-emerald-600">Book</span>
               </div>
               <select
@@ -280,7 +280,7 @@ export function DashboardClient() {
                   }
                 }}
                 aria-label="Select book"
-                className="text-xs font-semibold text-slate-700 bg-transparent focus:outline-none -ml-0.5 max-w-[165px] truncate"
+                className="text-xs font-semibold text-slate-700 bg-transparent focus:outline-none -ml-0.5 max-w-full truncate"
               >
                 {books.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -293,39 +293,51 @@ export function DashboardClient() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <span
-              className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full font-semibold ${
-                syncStatus === 'offline' || pendingSyncCount > 0
-                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                  : syncStatus === 'error'
-                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-              }`}
-            >
-              {syncStatus === 'offline' ? (
-                <WifiOff className="h-2.5 w-2.5" />
-              ) : (
-                <Wifi className="h-2.5 w-2.5" />
-              )}
-              {syncChipLabel}
-            </span>
             <button
               type="button"
               onClick={() => syncNow()}
               disabled={syncStatus === 'syncing'}
               title="Sync Now"
-              className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
+              className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
             </button>
             <Link
               href="/settings"
               title="Settings"
-              className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700"
+              className="p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700"
             >
-              <Settings className="h-3.5 w-3.5" />
+              <Settings className="h-4 w-4" />
             </Link>
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <span
+            className={`inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full font-semibold ${
+              syncStatus === 'offline' || pendingSyncCount > 0
+                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                : syncStatus === 'error'
+                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+            }`}
+          >
+            {syncStatus === 'offline' ? (
+              <WifiOff className="h-3 w-3 shrink-0" />
+            ) : (
+              <Wifi className="h-3 w-3 shrink-0" />
+            )}
+            <span>{syncChipLabel}</span>
+          </span>
+          {pendingSyncCount > 0 && syncStatus !== 'syncing' && (
+            <button
+              type="button"
+              onClick={() => syncNow()}
+              className="text-[11px] font-bold text-amber-800 underline shrink-0"
+            >
+              Sync Now
+            </button>
+          )}
         </div>
 
         {syncError && (
