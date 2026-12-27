@@ -192,6 +192,15 @@ function SettingsForm({ book }: { book: Book }) {
             ))}
           </div>
         </div>
+        <p
+          className={`text-[11px] font-medium ${
+            autoSendMessage ? 'text-emerald-700' : 'text-slate-500'
+          }`}
+        >
+          {autoSendMessage
+            ? `ON: Entry save karte hi ${messageChannel === 'sms' ? 'SMS' : 'WhatsApp'} message automatically khul jayega (aap bas Send dabana).`
+            : 'OFF: Entry save karne par message khud nahi khulega (entry form se manually tick kar sakte hain).'}
+        </p>
         <p className="text-[11px] text-slate-500">
           Dukaan: <strong>Kathua Fresh</strong> • Har message ke end mein order link jayega.
         </p>

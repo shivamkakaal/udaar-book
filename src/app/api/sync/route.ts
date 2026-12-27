@@ -372,9 +372,18 @@ export async function POST(req: Request) {
       );
       if (error) throw error;
     } else if (type === 'UPDATE_POLICY') {
+      const { data: existingBook } = await sb
+        .from('books')
+        .select('default_policy')
+        .eq('id', bookId)
+        .maybeSingle();
+      const existingRawPolicy = (existingBook?.default_policy as Record<string, unknown>) ?? {};
+      const nextReminderSchedule = payload.reminderSchedule ?? existingRawPolicy._reminderSchedule;
+      const nextMessageSettings = payload.messageSettings ?? existingRawPolicy._messageSettings;
       const policyWithSchedule = {
         ...(payload.policy ?? {}),
-        ...(payload.reminderSchedule ? { _reminderSchedule: payload.reminderSchedule } : {}),
+        ...(nextReminderSchedule ? { _reminderSchedule: nextReminderSchedule } : {}),
+        ...(nextMessageSettings ? { _messageSettings: nextMessageSettings } : {}),
       };
       const { error } = await sb
         .from('books')

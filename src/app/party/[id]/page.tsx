@@ -72,6 +72,7 @@ function PartyLedgerContent() {
     syncStatus,
     pendingSyncCount,
     auditLogs,
+    autoSendMessage,
     messageChannel,
   } = useUdhaarStore();
 
@@ -307,6 +308,16 @@ function PartyLedgerContent() {
     party.creditLimitPaise !== undefined &&
     party.creditLimitPaise > 0 &&
     balance.totalDuePaise + newAmountPaise > party.creditLimitPaise;
+
+  const openEntryModal = (dir: 'gave' | 'got') => {
+    setSendWa(useUdhaarStore.getState().autoSendMessage);
+    if (dir === 'got') {
+      setPaymentMode('cash');
+    }
+    setLimitConfirmed(false);
+    setShowExtraEntryFields(false);
+    setEntryModal(dir);
+  };
 
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
@@ -662,25 +673,14 @@ function PartyLedgerContent() {
           <div className="mt-3 grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                setSendWa(false);
-                setLimitConfirmed(false);
-                setShowExtraEntryFields(false);
-                setEntryModal('gave');
-              }}
+              onClick={() => openEntryModal('gave')}
               className="py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
             >
               Paise Diye (You Gave)
             </button>
             <button
               type="button"
-              onClick={() => {
-                setSendWa(false);
-                setPaymentMode('cash');
-                setLimitConfirmed(false);
-                setShowExtraEntryFields(false);
-                setEntryModal('got');
-              }}
+              onClick={() => openEntryModal('got')}
               className="py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
             >
               Paise Mile (You Got)
@@ -985,24 +985,13 @@ function PartyLedgerContent() {
       {/* Bottom Action Bar: Paise Diye / Paise Mile */}
       <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
         <button
-          onClick={() => {
-            setSendWa(false);
-            setLimitConfirmed(false);
-            setShowExtraEntryFields(false);
-            setEntryModal('gave');
-          }}
+          onClick={() => openEntryModal('gave')}
           className="py-3.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
         >
           Paise Diye (You Gave)
         </button>
         <button
-          onClick={() => {
-            setSendWa(false);
-            setPaymentMode('cash');
-            setLimitConfirmed(false);
-            setShowExtraEntryFields(false);
-            setEntryModal('got');
-          }}
+          onClick={() => openEntryModal('got')}
           className="py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
         >
           Paise Mile (You Got)
@@ -1108,7 +1097,14 @@ function PartyLedgerContent() {
                   onChange={(e) => setSendWa(e.target.checked)}
                   className="rounded accent-emerald-600"
                 />
-                WhatsApp / SMS par receipt bhejein ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
+                <span>
+                  WhatsApp / SMS par receipt bhejein ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
+                </span>
+                {autoSendMessage && (
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                    Auto ON
+                  </span>
+                )}
               </label>
 
               <button

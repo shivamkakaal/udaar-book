@@ -520,8 +520,20 @@ export const useUdhaarStore = create<UdhaarState>()(
       partySortBy: 'recent',
 
       setModalOpen: (open) => set({ isModalOpen: open }),
-      setMessageSettings: ({ autoSendMessage, messageChannel }) =>
-        set({ autoSendMessage, messageChannel }),
+      setMessageSettings: ({ autoSendMessage, messageChannel }) => {
+        set({ autoSendMessage, messageChannel });
+        const activeBook =
+          get().books.find((b) => b.id === get().activeBookId) ?? get().books[0];
+        if (activeBook) {
+          syncToServer('UPDATE_POLICY', {
+            bookId: activeBook.id,
+            policy: activeBook.defaultPolicy,
+            upiId: activeBook.upiId,
+            reminderSchedule: activeBook.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE,
+            messageSettings: { autoSendMessage, messageChannel },
+          });
+        }
+      },
       setPartySortBy: (partySortBy) => set({ partySortBy }),
 
       syncNow: async () => {
@@ -702,11 +714,24 @@ export const useUdhaarStore = create<UdhaarState>()(
           }
 
           const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));
-          const books: Book[] = data.books.map((b: Record<string, unknown>) => {
+          let serverMessageSettings:
+            | { autoSendMessage?: boolean; messageChannel?: MessageChannel }
+            | undefined;
+          const books: Book[] = data.books.map((b: Record<string, unknown>, idx: number) => {
             const id = String(b.id);
             const prevBook = prevBooksMap.get(id);
             const rawPolicy = ((b.default_policy as Record<string, unknown>) ?? {}) as Record<string, unknown>;
-            const { _reminderSchedule, ...cleanPolicy } = rawPolicy;
+            const { _reminderSchedule, _messageSettings, ...cleanPolicy } = rawPolicy;
+            if (
+              _messageSettings &&
+              typeof _messageSettings === 'object' &&
+              (id === get().activeBookId || (idx === 0 && !serverMessageSettings))
+            ) {
+              serverMessageSettings = _messageSettings as {
+                autoSendMessage?: boolean;
+                messageChannel?: MessageChannel;
+              };
+            }
             const serverSchedule = _reminderSchedule as ReminderSchedule | undefined;
             const mergedSchedule = serverSchedule ?? prevBook?.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE;
             const normalizedIntervals =
@@ -847,6 +872,13 @@ export const useUdhaarStore = create<UdhaarState>()(
             parties: finalParties,
             transactions: finalTransactions,
             adjustments,
+            ...(serverMessageSettings
+              ? {
+                  autoSendMessage: Boolean(serverMessageSettings.autoSendMessage),
+                  messageChannel:
+                    serverMessageSettings.messageChannel === 'sms' ? 'sms' : 'whatsapp',
+                }
+              : {}),
             isHydrated: true,
             syncStatus: 'connected',
             syncError: null,
@@ -943,6 +975,10 @@ export const useUdhaarStore = create<UdhaarState>()(
             policy,
             upiId,
             reminderSchedule: currentBook?.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE,
+            messageSettings: {
+              autoSendMessage: get().autoSendMessage,
+              messageChannel: get().messageChannel,
+            },
           },
           audit
         );
@@ -981,6 +1017,10 @@ export const useUdhaarStore = create<UdhaarState>()(
               policy: currentBook.defaultPolicy,
               upiId: currentBook.upiId,
               reminderSchedule: normalizedSchedule,
+              messageSettings: {
+                autoSendMessage: get().autoSendMessage,
+                messageChannel: get().messageChannel,
+              },
             },
             audit
           );
@@ -1641,7 +1681,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           ...currentState,
           ...persisted,
           books: mergedBooks,
-          autoSendMessage: false,
+          autoSendMessage: Boolean(persisted.autoSendMessage ?? currentState.autoSendMessage),
           pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
         };
       },
