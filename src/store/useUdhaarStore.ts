@@ -176,16 +176,19 @@ function makeUuid(): string {
 function parsePartyTags(tags: unknown): {
   gstin?: string;
   dueDate?: string;
+  promiseDate?: string;
   messageLanguage?: MessageLanguage;
 } {
   if (!Array.isArray(tags)) return {};
   let gstin: string | undefined;
   let dueDate: string | undefined;
+  let promiseDate: string | undefined;
   let messageLanguage: MessageLanguage | undefined;
   for (const t of tags) {
     if (typeof t !== 'string') continue;
     if (t.startsWith('gstin:')) gstin = t.slice(6);
     else if (t.startsWith('due:')) dueDate = t.slice(4);
+    else if (t.startsWith('promise:')) promiseDate = t.slice(8);
     else if (t.startsWith('lang:')) {
       const l = t.slice(5);
       if (l === 'english' || l === 'hindi' || l === 'hinglish') {
@@ -193,7 +196,7 @@ function parsePartyTags(tags: unknown): {
       }
     }
   }
-  return { gstin, dueDate, messageLanguage };
+  return { gstin, dueDate, promiseDate, messageLanguage };
 }
 
 interface UdhaarState {
@@ -632,7 +635,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               reminderOptOut: Boolean(p.reminder_opt_out),
               messageLanguage: tagMeta.messageLanguage ?? prev?.messageLanguage ?? 'hinglish',
               publicToken: String(p.id),
-              promiseDate: prev?.promiseDate,
+              promiseDate: tagMeta.promiseDate ?? prev?.promiseDate,
               isArchived: Boolean(p.is_archived),
               createdAt: p.created_at ? String(p.created_at) : prev?.createdAt,
             };
@@ -781,23 +784,22 @@ export const useUdhaarStore = create<UdhaarState>()(
         set((s) => {
           const party = s.parties.find((p) => p.id === partyId);
           if (!party) return s;
+          const audit = {
+            id: `log-${Date.now()}`,
+            bookId: party.bookId,
+            actorName: `User (${s.currentRole})`,
+            action: 'PROMISE_DATE_SET',
+            entityType: 'party',
+            entityId: partyId,
+            details: `${party.name} promised payment on ${promiseDate || 'cleared'}`,
+            createdAt: new Date().toISOString(),
+          };
+          syncToServer('SET_PROMISE_DATE', { partyId, bookId: party.bookId, promiseDate }, audit);
           return {
             parties: s.parties.map((p) =>
               p.id === partyId ? { ...p, promiseDate: promiseDate || undefined } : p
             ),
-            auditLogs: [
-              {
-                id: `log-${Date.now()}`,
-                bookId: party.bookId,
-                actorName: `User (${s.currentRole})`,
-                action: 'PROMISE_DATE_SET',
-                entityType: 'party',
-                entityId: partyId,
-                details: `${party.name} promised payment on ${promiseDate || 'cleared'}`,
-                createdAt: new Date().toISOString(),
-              },
-              ...s.auditLogs,
-            ],
+            auditLogs: [audit, ...s.auditLogs],
           };
         }),
 
@@ -880,7 +882,11 @@ export const useUdhaarStore = create<UdhaarState>()(
             details: `Updated party ${updates.name} (${updates.phone})`,
             createdAt: new Date().toISOString(),
           };
-          syncToServer('EDIT_PARTY', { partyId, bookId: party.bookId, ...updates }, audit);
+          syncToServer(
+            'EDIT_PARTY',
+            { partyId, bookId: party.bookId, promiseDate: party.promiseDate, ...updates },
+            audit
+          );
           return {
             parties: s.parties.map((p) =>
               p.id === partyId ? { ...p, ...updates } : p

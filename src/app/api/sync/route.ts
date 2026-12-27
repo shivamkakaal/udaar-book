@@ -90,11 +90,13 @@ export async function GET() {
 function buildPartyTags(payload: {
   gstin?: string;
   dueDate?: string;
+  promiseDate?: string;
   messageLanguage?: string;
 }): string[] {
   const tags: string[] = [];
   if (payload.gstin) tags.push(`gstin:${payload.gstin}`);
   if (payload.dueDate) tags.push(`due:${payload.dueDate}`);
+  if (payload.promiseDate) tags.push(`promise:${payload.promiseDate}`);
   if (payload.messageLanguage) tags.push(`lang:${payload.messageLanguage}`);
   return tags;
 }
@@ -151,6 +153,25 @@ export async function POST(req: Request) {
         const { error } = await sb
           .from('parties')
           .update({ is_archived: archived })
+          .eq('id', payload.partyId);
+        if (error) throw error;
+      }
+    } else if (type === 'SET_PROMISE_DATE') {
+      if (isUuid(payload.partyId)) {
+        const { data: existing } = await sb
+          .from('parties')
+          .select('tags')
+          .eq('id', payload.partyId)
+          .maybeSingle();
+        const prevTags = Array.isArray(existing?.tags)
+          ? (existing.tags as string[]).filter((t) => !t.startsWith('promise:'))
+          : [];
+        if (payload.promiseDate) {
+          prevTags.push(`promise:${payload.promiseDate}`);
+        }
+        const { error } = await sb
+          .from('parties')
+          .update({ tags: prevTags })
           .eq('id', payload.partyId);
         if (error) throw error;
       }

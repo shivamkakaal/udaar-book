@@ -132,6 +132,42 @@ export function DashboardClient() {
     return { milega, denaHai, overdueCount, totalInterest };
   }, [partySummaries]);
 
+  const cashFlowStats = useMemo(() => {
+    const today = todayIST();
+    const weekAgo = addDays(today, -7);
+    let weeklyCollected = 0;
+    for (const tx of transactions) {
+      if (tx.bookId !== activeBook.id || tx.isVoid || tx.archivedFromUi) continue;
+      if (tx.direction === 'got' && tx.entryDate >= weekAgo && tx.entryDate <= today) {
+        weeklyCollected += tx.amountPaise;
+      }
+    }
+
+    const ageing = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
+    const promiseToday: typeof partySummaries = [];
+    const collectionToday: typeof partySummaries = [];
+
+    for (const item of partySummaries) {
+      if (item.party.isArchived || item.party.type !== 'customer' || item.balance.totalDuePaise <= 0) {
+        continue;
+      }
+      const d = item.trust.overdueDays;
+      if (d >= 60) ageing['60+'] += item.balance.totalDuePaise;
+      else if (d >= 31) ageing['31-60'] += item.balance.totalDuePaise;
+      else if (d >= 16) ageing['16-30'] += item.balance.totalDuePaise;
+      else ageing['0-15'] += item.balance.totalDuePaise;
+
+      if (item.party.promiseDate === today) {
+        promiseToday.push(item);
+      }
+      if (item.balance.isOverdue || item.party.dueDate === today || item.party.promiseDate === today) {
+        collectionToday.push(item);
+      }
+    }
+
+    return { weeklyCollected, ageing, promiseToday, collectionToday };
+  }, [transactions, activeBook.id, partySummaries]);
+
   const filtered = useMemo(() => {
     const list = partySummaries.filter(({ party, balance }) => {
       if (tab === 'archived') return Boolean(party.isArchived);
@@ -317,35 +353,82 @@ export function DashboardClient() {
 
       <InstallPromptBanner />
 
-      {/* Aaj Ka Collection Queue */}
-      {(() => {
-        const dueToday = partySummaries.filter(
-          (x) => !x.party.isArchived && x.party.type === 'customer' && (x.balance.isOverdue || x.party.promiseDate) && x.balance.totalDuePaise > 0
-        );
-        if (dueToday.length === 0) return null;
-        return (
-          <div className="mx-4 mt-3 bg-amber-50/80 border border-amber-200 rounded-2xl p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-900">
-                Aaj Ka Collection ({dueToday.length})
-              </span>
-              <span className="text-[11px] font-semibold text-amber-700">1-Tap Follow-up</span>
+      {/* Cash Flow Dashboard + Ageing + Promise Today */}
+      <div className="mx-4 mt-3 space-y-2.5">
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-3 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-900">Cash Flow Dashboard</span>
+            <Link
+              href="/defaulters"
+              className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full hover:bg-rose-100"
+            >
+              Defaulter List →
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="bg-emerald-50/70 border border-emerald-100 rounded-xl p-2.5">
+              <div className="text-[10px] font-semibold text-emerald-700">Is Hafte Aaya (7 Din)</div>
+              <div className="text-base font-extrabold text-emerald-700 mt-0.5">
+                {formatRupees(cashFlowStats.weeklyCollected)}
+              </div>
             </div>
-            <div className="space-y-1.5">
-              {dueToday.slice(0, 3).map(({ party, balance, trust }) => {
-                const msg = buildReminderMessage({
-                  language: party.messageLanguage ?? 'hinglish',
-                  partyName: party.name,
-                  balancePaise: balance.totalDuePaise,
-                });
-                return (
-                  <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100">
-                    <div className="min-w-0 pr-2">
-                      <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
-                      <div className="text-[10px] text-rose-600 font-medium">
-                        {formatRupees(balance.totalDuePaise)} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Promise today'}
-                      </div>
+            <div className="bg-rose-50/70 border border-rose-100 rounded-xl p-2.5">
+              <div className="text-[10px] font-semibold text-rose-700">Kul Fansa Hua</div>
+              <div className="text-base font-extrabold text-rose-700 mt-0.5">
+                {formatRupees(totals.milega)}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              Ageing (Kahan Kitna Fansa Hai)
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              {(
+                [
+                  { label: '0-15d', val: cashFlowStats.ageing['0-15'], cls: 'text-slate-800' },
+                  { label: '16-30d', val: cashFlowStats.ageing['16-30'], cls: 'text-amber-700' },
+                  { label: '31-60d', val: cashFlowStats.ageing['31-60'], cls: 'text-orange-700' },
+                  { label: '60+d', val: cashFlowStats.ageing['60+'], cls: 'text-rose-700' },
+                ] as const
+              ).map((b) => (
+                <Link
+                  key={b.label}
+                  href="/defaulters"
+                  className="bg-slate-50 border border-slate-100 rounded-lg p-1.5 hover:border-slate-300"
+                >
+                  <div className="text-[10px] text-slate-500 font-medium">{b.label}</div>
+                  <div className={`text-[11px] font-extrabold mt-0.5 truncate ${b.cls}`}>
+                    {formatRupees(b.val)}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {cashFlowStats.promiseToday.length > 0 && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3 space-y-1.5">
+            <div className="text-xs font-bold text-indigo-900">
+              Aaj Vaada Kiya Tha ({cashFlowStats.promiseToday.length})
+            </div>
+            {cashFlowStats.promiseToday.map(({ party, balance }) => {
+              const msg = buildReminderMessage({
+                language: party.messageLanguage ?? 'hinglish',
+                partyName: party.name,
+                balancePaise: balance.totalDuePaise,
+              });
+              return (
+                <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-indigo-100">
+                  <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
+                    <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
+                    <div className="text-[10px] text-indigo-700 font-medium">
+                      Vaada Aaj • {formatRupees(balance.totalDuePaise)}
                     </div>
+                  </Link>
+                  {party.phone && (
                     <div className="flex items-center gap-1 shrink-0">
                       <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
                         <Phone className="h-3.5 w-3.5" />
@@ -360,13 +443,61 @@ export function DashboardClient() {
                         <MessageCircle className="h-3.5 w-3.5" />
                       </a>
                     </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {cashFlowStats.collectionToday.length > 0 && (
+          <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-amber-900">
+                Aaj Wasooli ({cashFlowStats.collectionToday.length})
+              </span>
+              <Link href="/defaulters" className="text-[11px] font-semibold text-amber-800 underline">
+                Sab Dekhein
+              </Link>
+            </div>
+            <div className="space-y-1.5">
+              {cashFlowStats.collectionToday.slice(0, 3).map(({ party, balance, trust }) => {
+                const msg = buildReminderMessage({
+                  language: party.messageLanguage ?? 'hinglish',
+                  partyName: party.name,
+                  balancePaise: balance.totalDuePaise,
+                });
+                return (
+                  <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100">
+                    <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
+                      <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
+                      <div className="text-[10px] text-rose-600 font-medium">
+                        {formatRupees(balance.totalDuePaise)} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Due / Promise aaj'}
+                      </div>
+                    </Link>
+                    {party.phone && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
+                          <Phone className="h-3.5 w-3.5" />
+                        </a>
+                        <a
+                          href={buildWhatsAppUrl(party.phone, msg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => logReminder(activeBook.id, party.id, party.name, 'whatsapp')}
+                          className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
           </div>
-        );
-      })()}
+        )}
+      </div>
 
       {/* Search, Sort & Filter */}
       <div className="px-4 pt-3 pb-2 space-y-2.5">

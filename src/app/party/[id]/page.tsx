@@ -88,6 +88,7 @@ function PartyLedgerContent() {
   const [isRecording, setIsRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const [sendWa, setSendWa] = useState(false);
+  const [limitConfirmed, setLimitConfirmed] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
 
   const [reminderModal, setReminderModal] = useState(false);
@@ -310,7 +311,7 @@ function PartyLedgerContent() {
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
     if (!entryModal || newAmountPaise <= 0) return;
-    if (wouldExceedLimit && !limitOverrideReason.trim()) return;
+    if (wouldExceedLimit && !limitConfirmed) return;
 
     const direction = entryModal;
     const tx = addTransaction({
@@ -357,6 +358,7 @@ function PartyLedgerContent() {
     setNote('');
     setBillPhotoUrl(undefined);
     setVoiceNoteUrl(undefined);
+    setLimitConfirmed(false);
     setLimitOverrideReason('');
     setEntryModal(null);
   };
@@ -592,8 +594,39 @@ function PartyLedgerContent() {
           </div>
         </div>
 
-        {/* Balance Card */}
+        {/* Balance Card + Green/Yellow/Red Credit Decision Banner */}
         <div className="bg-white text-slate-900 rounded-xl p-3.5 shadow-sm">
+          {party.type === 'customer' && (() => {
+            const trust = computeTrustScore(party, transactions, balance);
+            const bannerStyle =
+              trust.signalColor === 'green'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : trust.signalColor === 'yellow'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900';
+            const dotStyle =
+              trust.signalColor === 'green'
+                ? 'bg-emerald-600'
+                : trust.signalColor === 'yellow'
+                ? 'bg-amber-500'
+                : 'bg-rose-600';
+            return (
+              <div className={`mb-3 p-2.5 rounded-xl border ${bannerStyle}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold">
+                    <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotStyle}`} />
+                    <span>{trust.signalTitle}</span>
+                  </div>
+                  <span className="text-[10px] font-bold opacity-80">Score {trust.score}/100</span>
+                </div>
+                <div className="text-[11px] opacity-90 mt-0.5">
+                  {trust.signalSubtitle}
+                  {trust.daysSinceLastPayment !== null ? ` • ${trust.daysSinceLastPayment}d se payment nahi` : ''}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="flex items-center justify-between">
             <div>
               <div className="text-xs text-slate-500 font-medium">
@@ -914,6 +947,7 @@ function PartyLedgerContent() {
         <button
           onClick={() => {
             setSendWa(autoSendMessage);
+            setLimitConfirmed(false);
             setEntryModal('gave');
           }}
           className="py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
@@ -923,6 +957,7 @@ function PartyLedgerContent() {
         <button
           onClick={() => {
             setSendWa(autoSendMessage);
+            setLimitConfirmed(false);
             setEntryModal('got');
           }}
           className="py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
@@ -1087,18 +1122,29 @@ function PartyLedgerContent() {
               )}
 
               {wouldExceedLimit && (
-                <div className="bg-rose-50 border border-rose-200 p-3 rounded-xl space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700">
-                    <AlertTriangle className="h-4 w-4" />
-                    <span>Limit paar ho gayi! (Limit: {formatRupees(party.creditLimitPaise!)})</span>
+                <div className="bg-rose-50 border border-rose-300 p-3 rounded-xl space-y-2">
+                  <div className="flex items-start gap-1.5 text-xs font-bold text-rose-800">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Limit paar ho rahi hai! Iska pehle hi {formatRupees(balance.totalDuePaise)} baaki hai,
+                      limit {formatRupees(party.creditLimitPaise!)} hai. Phir bhi entry karni hai?
+                    </span>
                   </div>
+                  <label className="flex items-center gap-2 text-xs font-bold text-rose-900 bg-white border border-rose-200 rounded-lg px-2.5 py-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={limitConfirmed}
+                      onChange={(e) => setLimitConfirmed(e.target.checked)}
+                      className="h-4 w-4 accent-rose-600"
+                    />
+                    <span>Haan, phir bhi entry karein</span>
+                  </label>
                   <input
                     type="text"
-                    required
                     value={limitOverrideReason}
                     onChange={(e) => setLimitOverrideReason(e.target.value)}
-                    placeholder="Owner override reason likhein..."
-                    className="w-full px-2.5 py-1.5 border border-rose-300 rounded-lg text-xs bg-white"
+                    placeholder="Reason (optional)..."
+                    className="w-full px-2.5 py-1.5 border border-rose-200 rounded-lg text-xs bg-white"
                   />
                 </div>
               )}
