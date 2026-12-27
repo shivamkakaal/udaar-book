@@ -58,7 +58,7 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
-    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 2000);
+    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 5000);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer(true);
@@ -110,7 +110,7 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Wait up to 2s for initial online server sync so stale data never flashes before fresh totals arrive
+  // Wait up to 5s (just past the 4.5s sync timeout) for initial online server sync so stale data never flashes before fresh totals arrive
   const showInitialLoading = !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
@@ -384,11 +384,9 @@ export function DashboardClient() {
                 {formatRupees(totals.denaHai)}
               </div>
             )}
-            {!showInitialLoading && (
-              <div className="text-[11px] text-emerald-800/85 mt-0.5 font-semibold">
-                You&apos;ll Give (Suppliers)
-              </div>
-            )}
+            <div className="text-[11px] text-emerald-800/85 mt-0.5 font-semibold">
+              You&apos;ll Give (Suppliers)
+            </div>
           </div>
         </div>
       </header>
@@ -432,7 +430,7 @@ export function DashboardClient() {
               { id: 'you_get', label: 'Paise Lene' },
               { id: 'you_give', label: 'Paise Dene' },
               { id: 'settled', label: 'Clear' },
-              { id: 'overdue', label: `Overdue (${totals.overdueCount})` },
+              { id: 'overdue', label: showInitialLoading ? 'Overdue' : `Overdue (${totals.overdueCount})` },
               { id: 'archived', label: 'Archived' },
             ] as const
           ).map((t) => (
