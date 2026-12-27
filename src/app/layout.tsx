@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { Suspense } from 'react';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { AuthGate } from '@/components/AuthGate';
+import { GloduButton } from '@/components/GloduButton';
 import './globals.css';
 
 const geistSans = Geist({
@@ -49,7 +50,10 @@ export default function RootLayout({
       >
         <div className="mx-auto min-h-screen max-w-md bg-white shadow-sm pb-20">
           <Suspense fallback={null}>
-            <AuthGate>{children}</AuthGate>
+            <AuthGate>
+              {children}
+              <GloduButton />
+            </AuthGate>
           </Suspense>
         </div>
       </body>
