@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { Mail, LogIn, CheckCircle2 } from 'lucide-react';
+import { Lock } from 'lucide-react';
 
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -12,7 +12,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [email, setEmail] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -37,6 +38,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }, [isPublicCustomerRoute]);
 
   if (isPublicCustomerRoute) return <>{children}</>;
+
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-white text-sm text-slate-500">
@@ -44,28 +46,22 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
   if (authenticated) return <>{children}</>;
 
-  const handleGoogleLogin = async () => {
-    setError('');
-    const supabase = createClient();
-    const { error: err } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
-    });
-    if (err) setError(err.message);
-  };
-
-  const handleEmailOtp = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setLoading(true);
     const supabase = createClient();
-    const { error: err } = await supabase.auth.signInWithOtp({
+    const { error: err } = await supabase.auth.signInWithPassword({
       email: email.trim(),
-      options: { emailRedirectTo: window.location.origin },
+      password,
     });
-    if (err) setError(err.message);
-    else setOtpSent(true);
+    setLoading(false);
+    if (err) {
+      setError('Email ya password galat hai.');
+    }
   };
 
   return (
@@ -81,49 +77,52 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
             Udhaar<span className="text-emerald-600">Book</span>
           </h1>
           <p className="text-xs text-slate-500">
-            Apna khata dekhne ke liye login karein
+            Personal Khata Login
           </p>
         </div>
 
-        <button
-          onClick={handleGoogleLogin}
-          className="w-full flex items-center justify-center gap-2 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-semibold text-sm"
-        >
-          <LogIn className="h-4 w-4" />
-          Continue with Google
-        </button>
-
-        <div className="relative text-center">
-          <span className="bg-white px-2 text-[11px] text-slate-400 relative z-10">ya Email se</span>
-          <div className="absolute inset-x-0 top-1/2 border-t border-slate-200" />
-        </div>
-
-        {otpSent ? (
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>Login link aapke email par bhej diya gaya hai!</span>
-          </div>
-        ) : (
-          <form onSubmit={handleEmailOtp} className="space-y-2.5">
+        <form onSubmit={handleLogin} className="space-y-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Email
+            </label>
             <input
               type="email"
               required
+              autoFocus
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="Apna email daalein..."
+              placeholder="you@example.com"
               className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm"
             />
-            <button
-              type="submit"
-              className="w-full flex items-center justify-center gap-2 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm"
-            >
-              <Mail className="h-4 w-4" />
-              Email Login Link Bhejein
-            </button>
-          </form>
-        )}
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Password
+            </label>
+            <input
+              type="password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm"
+            />
+          </div>
 
-        {error && <p className="text-xs text-rose-600 text-center">{error}</p>}
+          {error && (
+            <p className="text-xs text-rose-600 font-medium text-center">{error}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full flex items-center justify-center gap-2 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-semibold text-sm"
+          >
+            <Lock className="h-4 w-4" />
+            {loading ? 'Logging in...' : 'Login'}
+          </button>
+        </form>
       </div>
     </div>
   );
