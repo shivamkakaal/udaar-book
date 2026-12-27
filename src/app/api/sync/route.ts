@@ -33,8 +33,8 @@ async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<st
   const { data: inserted, error: seedErr } = await sb
     .from('books')
     .insert({
-      name: 'Kathua Fresh',
-      shop_name: 'Kathua Fresh',
+      name: 'Premium General Store',
+      shop_name: 'Premium General Store, Kathua',
       upi_id: 'shivam@upi',
       phone: '9876543210',
     })
@@ -64,8 +64,8 @@ export async function GET() {
       const { data: inserted, error: seedErr } = await sb
         .from('books')
         .insert({
-          name: 'Kathua Fresh',
-          shop_name: 'Kathua Fresh',
+          name: 'Premium General Store',
+          shop_name: 'Premium General Store, Kathua',
           upi_id: 'shivam@upi',
           phone: '9876543210',
         })
@@ -106,6 +106,38 @@ export async function POST(req: Request) {
     const sb = getAdminClient();
     const body = await req.json();
     const { type, payload } = body;
+
+    if (type === 'ADD_BOOK') {
+      const bookUuid = isUuid(payload?.id) ? payload.id : undefined;
+      const { data: insertedBook, error } = await sb
+        .from('books')
+        .upsert(
+          {
+            ...(bookUuid ? { id: bookUuid } : {}),
+            name: payload?.name || 'New Book',
+            shop_name: payload?.shopName || payload?.name || 'New Book',
+            upi_id: payload?.upiId || null,
+            phone: payload?.phone || null,
+            default_policy: payload?.defaultPolicy ?? undefined,
+            manager_waiver_limit_paise: payload?.managerWaiverLimitPaise ?? 50000,
+          },
+          { onConflict: 'id' }
+        )
+        .select('id')
+        .single();
+      if (error) throw error;
+      if (body.audit && insertedBook?.id) {
+        await sb.from('audit_logs').insert({
+          book_id: insertedBook.id,
+          actor_name: body.audit.actorName,
+          action: body.audit.action,
+          entity_type: body.audit.entityType,
+          entity_id: isUuid(body.audit.entityId) ? body.audit.entityId : null,
+          reason: body.audit.details,
+        });
+      }
+      return NextResponse.json({ ok: true, resolvedBookId: insertedBook?.id ?? bookUuid });
+    }
 
     const bookId = await resolveBookId(sb, payload?.bookId);
 
@@ -153,6 +185,23 @@ export async function POST(req: Request) {
         const { error } = await sb
           .from('parties')
           .update({ is_archived: archived })
+          .eq('id', payload.partyId);
+        if (error) throw error;
+      }
+    } else if (type === 'PURGE_PARTY') {
+      if (isUuid(payload.partyId)) {
+        const { data: existing } = await sb
+          .from('parties')
+          .select('tags')
+          .eq('id', payload.partyId)
+          .maybeSingle();
+        const prevTags = Array.isArray(existing?.tags)
+          ? (existing.tags as string[]).filter((t) => t !== 'purged_from_ui')
+          : [];
+        prevTags.push('purged_from_ui');
+        const { error } = await sb
+          .from('parties')
+          .update({ is_archived: true, tags: prevTags })
           .eq('id', payload.partyId);
         if (error) throw error;
       }
@@ -216,11 +265,14 @@ export async function POST(req: Request) {
           .eq('id', payload.txId);
         if (error) throw error;
       }
-    } else if (type === 'PERMANENT_DELETE_TRANSACTION') {
+    } else if (type === 'PERMANENT_DELETE_TRANSACTION' || type === 'PURGE_TRANSACTION') {
       if (isUuid(payload.txId)) {
         const { error } = await sb
           .from('transactions')
-          .update({ is_void: true, void_reason: 'ARCHIVED_FROM_UI' })
+          .update({
+            is_void: true,
+            void_reason: type === 'PURGE_TRANSACTION' ? 'PURGED_FROM_UI' : 'ARCHIVED_FROM_UI',
+          })
           .eq('id', payload.txId);
         if (error) throw error;
       }

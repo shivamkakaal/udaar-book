@@ -2,18 +2,24 @@
 
 import { Suspense, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Phone, MessageCircle, AlertTriangle, Clock } from 'lucide-react';
+import { Phone, MessageCircle, AlertTriangle, Clock, CalendarCheck } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage } from '@/lib/format';
+import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST } from '@/lib/format';
+import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from '@/components/BottomNav';
 
-function DefaultersContent() {
-  const { parties, transactions, activeBookId, getPartyBalance, logReminder } = useUdhaarStore();
-  const [sortBy, setSortBy] = useState<'oldest_pending' | 'highest_amount' | 'no_payment_days'>('oldest_pending');
+type BucketFilter = 'all' | '0-15' | '16-30' | '31-60' | '60+';
 
-  const defaulters = useMemo(() => {
-    const list = parties
+function DefaultersContent() {
+  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder } = useUdhaarStore();
+  const [sortBy, setSortBy] = useState<'oldest_pending' | 'highest_amount' | 'no_payment_days'>('oldest_pending');
+  const [bucketFilter, setBucketFilter] = useState<BucketFilter>('all');
+
+  const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+
+  const allPendingCustomers = useMemo(() => {
+    return parties
       .filter((p) => p.bookId === activeBookId && !p.isArchived && p.type === 'customer')
       .map((p) => {
         const balance = getPartyBalance(p.id);
@@ -21,38 +27,99 @@ function DefaultersContent() {
         return { party: p, balance, trust };
       })
       .filter((x) => x.balance.totalDuePaise > 0);
+  }, [parties, activeBookId, getPartyBalance, transactions]);
 
-    return [...list].sort((a, b) => {
+  const cashFlowStats = useMemo(() => {
+    const today = todayIST();
+    const weekAgo = addDays(today, -7);
+    let weeklyCollected = 0;
+    for (const tx of transactions) {
+      if (tx.bookId !== activeBookId || tx.isVoid || tx.archivedFromUi) continue;
+      if (tx.direction === 'got' && tx.entryDate >= weekAgo && tx.entryDate <= today) {
+        weeklyCollected += tx.amountPaise;
+      }
+    }
+
+    const ageing = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
+    const promiseToday: typeof allPendingCustomers = [];
+    const collectionToday: typeof allPendingCustomers = [];
+    let totalPending = 0;
+
+    for (const item of allPendingCustomers) {
+      totalPending += item.balance.totalDuePaise;
+      const d = item.trust.overdueDays;
+      if (d >= 60) ageing['60+'] += item.balance.totalDuePaise;
+      else if (d >= 31) ageing['31-60'] += item.balance.totalDuePaise;
+      else if (d >= 16) ageing['16-30'] += item.balance.totalDuePaise;
+      else ageing['0-15'] += item.balance.totalDuePaise;
+
+      if (item.party.promiseDate === today) {
+        promiseToday.push(item);
+      }
+      if (item.balance.isOverdue || item.party.dueDate === today || item.party.promiseDate === today) {
+        collectionToday.push(item);
+      }
+    }
+
+    return { weeklyCollected, totalPending, ageing, promiseToday, collectionToday };
+  }, [transactions, activeBookId, allPendingCustomers]);
+
+  const defaulters = useMemo(() => {
+    const filtered = allPendingCustomers.filter(({ trust }) => {
+      if (bucketFilter === 'all') return true;
+      const d = trust.overdueDays;
+      if (bucketFilter === '60+') return d >= 60;
+      if (bucketFilter === '31-60') return d >= 31 && d < 60;
+      if (bucketFilter === '16-30') return d >= 16 && d <= 30;
+      return d <= 15;
+    });
+
+    return [...filtered].sort((a, b) => {
       if (sortBy === 'highest_amount') {
         return b.balance.totalDuePaise - a.balance.totalDuePaise;
       }
       if (sortBy === 'no_payment_days') {
         return (b.trust.daysSinceLastPayment ?? 0) - (a.trust.daysSinceLastPayment ?? 0);
       }
-      // oldest_pending: prioritize longest overdue days, then longest pending days
       const overdueDiff = b.trust.overdueDays - a.trust.overdueDays;
       if (overdueDiff !== 0) return overdueDiff;
       return b.trust.pendingDays - a.trust.pendingDays;
     });
-  }, [parties, activeBookId, getPartyBalance, transactions, sortBy]);
-
-  const totalPending = defaulters.reduce((s, d) => s + d.balance.totalDuePaise, 0);
+  }, [allPendingCustomers, sortBy, bucketFilter]);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-slate-50 pb-28">
       <header className="bg-rose-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm">
-        <div className="flex items-center gap-2.5 mb-3">
-          <Link href="/" className="p-1.5 -ml-1.5 rounded-lg hover:bg-rose-600">
-            <ArrowLeft className="h-5 w-5" />
-          </Link>
+        <div className="flex items-center justify-between mb-3">
           <div>
-            <h1 className="text-base font-bold">Defaulter & Pending List</h1>
+            <h1 className="text-base font-bold">Defaulter & Cash Flow</h1>
             <p className="text-xs text-rose-100">
-              {defaulters.length} parties • Kul baaki {formatRupees(totalPending)}
+              {activeBook?.name} • {allPendingCustomers.length} pending parties
             </p>
+          </div>
+          <div className="text-right">
+            <div className="text-[10px] text-rose-100">Kul Fansa Hua</div>
+            <div className="text-base font-extrabold">{formatRupees(cashFlowStats.totalPending)}</div>
           </div>
         </div>
 
+        {/* Cash Flow Weekly vs Pending */}
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          <div className="bg-white/10 border border-white/15 rounded-xl p-2.5">
+            <div className="text-[10px] text-rose-100 font-medium">Is Hafte Aaya (7 Din)</div>
+            <div className="text-base font-extrabold text-emerald-200 mt-0.5">
+              {formatRupees(cashFlowStats.weeklyCollected)}
+            </div>
+          </div>
+          <div className="bg-white/10 border border-white/15 rounded-xl p-2.5">
+            <div className="text-[10px] text-rose-100 font-medium">Aaj Wasooli</div>
+            <div className="text-base font-extrabold text-amber-200 mt-0.5">
+              {cashFlowStats.collectionToday.length} parties
+            </div>
+          </div>
+        </div>
+
+        {/* Sort Controls */}
         <div className="grid grid-cols-3 gap-1.5 text-[11px]">
           {(
             [
@@ -76,97 +143,243 @@ function DefaultersContent() {
         </div>
       </header>
 
-      <div className="p-4 space-y-2.5">
-        {defaulters.length === 0 ? (
-          <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 text-sm text-slate-500">
-            Sab clear hai! Koi pending customer nahi hai.
-          </div>
-        ) : (
-          defaulters.map(({ party, balance, trust }) => {
-            const msg = buildReminderMessage({
-              language: party.messageLanguage ?? 'hinglish',
-              partyName: party.name,
-              balancePaise: balance.totalDuePaise,
-            });
-            const dotColor =
-              trust.signalColor === 'green'
-                ? 'bg-emerald-500'
-                : trust.signalColor === 'yellow'
-                ? 'bg-amber-500'
-                : 'bg-rose-600';
-
-            return (
-              <div
-                key={party.id}
-                className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
+      <div className="p-4 space-y-3">
+        {/* Ageing Breakdown */}
+        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2 shadow-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Ageing (Kahan Kitna Fansa Hai)
+            </span>
+            {bucketFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setBucketFilter('all')}
+                className="text-[11px] font-semibold text-teal-700 underline"
               >
-                <Link href={`/party/${party.id}`} className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotColor}`} />
-                    <span className="font-bold text-sm text-slate-900 truncate">
-                      {party.name}
-                    </span>
-                    {balance.isOverdue && (
-                      <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                    <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
-                      <Clock className="h-3 w-3" />
-                      {trust.overdueDays > 0
-                        ? `${trust.overdueDays} din overdue`
-                        : `${trust.pendingDays} din pending`}
-                    </span>
-                    {trust.daysSinceLastPayment !== null && (
-                      <span className="text-slate-500">
-                        • {trust.daysSinceLastPayment}d se payment nahi
-                      </span>
-                    )}
-                  </div>
-                  {party.promiseDate && (
-                    <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
-                      Promise: {formatDateIN(party.promiseDate)}
-                    </div>
-                  )}
-                </Link>
+                Show All
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-4 gap-1.5 text-center">
+            {(
+              [
+                { id: '0-15', label: '0-15d', val: cashFlowStats.ageing['0-15'], cls: 'text-slate-800' },
+                { id: '16-30', label: '16-30d', val: cashFlowStats.ageing['16-30'], cls: 'text-amber-700' },
+                { id: '31-60', label: '31-60d', val: cashFlowStats.ageing['31-60'], cls: 'text-orange-700' },
+                { id: '60+', label: '60+d', val: cashFlowStats.ageing['60+'], cls: 'text-rose-700' },
+              ] as const
+            ).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setBucketFilter(bucketFilter === b.id ? 'all' : b.id)}
+                className={`rounded-lg p-2 border transition-colors ${
+                  bucketFilter === b.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 border-slate-100 hover:border-slate-300'
+                }`}
+              >
+                <div className={`text-[10px] font-medium ${bucketFilter === b.id ? 'text-slate-200' : 'text-slate-500'}`}>
+                  {b.label}
+                </div>
+                <div className={`text-[11px] font-extrabold mt-0.5 truncate ${bucketFilter === b.id ? 'text-white' : b.cls}`}>
+                  {formatRupees(b.val)}
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
 
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="text-right">
-                    <div className="font-extrabold text-sm text-rose-600">
-                      {formatRupees(balance.totalDuePaise)}
+        {/* Promise Date Today ("Aaj Vaada Kiya Tha") */}
+        {cashFlowStats.promiseToday.length > 0 && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-900">
+              <CalendarCheck className="h-4 w-4 text-indigo-700" />
+              <span>Aaj Vaada Kiya Tha ({cashFlowStats.promiseToday.length})</span>
+            </div>
+            {cashFlowStats.promiseToday.map(({ party, balance }) => {
+              const msg = buildReminderMessage({
+                language: party.messageLanguage ?? 'hinglish',
+                partyName: party.name,
+                balancePaise: balance.totalDuePaise,
+              });
+              return (
+                <div
+                  key={party.id}
+                  className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-indigo-100"
+                >
+                  <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
+                    <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
+                    <div className="text-[10px] text-indigo-700 font-medium">
+                      Promise Aaj • {formatRupees(balance.totalDuePaise)}
                     </div>
-                    {balance.interestPaise > 0 && (
-                      <div className="text-[10px] text-amber-700 font-medium">
-                        +{formatRupees(balance.interestPaise)} byaaj
-                      </div>
-                    )}
-                  </div>
+                  </Link>
                   {party.phone && (
-                    <div className="flex items-center gap-1">
-                      <a
-                        href={`tel:${party.phone}`}
-                        className="p-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
-                        title="Call"
-                      >
+                    <div className="flex items-center gap-1 shrink-0">
+                      <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
                         <Phone className="h-3.5 w-3.5" />
                       </a>
                       <a
                         href={buildWhatsAppUrl(party.phone, msg)}
                         target="_blank"
                         rel="noopener noreferrer"
-                        onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp', 'reminder')}
-                        className="p-2 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100"
-                        title="WhatsApp Reminder"
+                        onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp')}
+                        className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
                       </a>
                     </div>
                   )}
                 </div>
-              </div>
-            );
-          })
+              );
+            })}
+          </div>
         )}
+
+        {/* Aaj Wasooli (Due / Promise / Overdue) */}
+        {cashFlowStats.collectionToday.length > 0 && (
+          <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3 space-y-2">
+            <div className="text-xs font-bold text-amber-900">
+              Aaj Wasooli Queue ({cashFlowStats.collectionToday.length})
+            </div>
+            <div className="space-y-1.5">
+              {cashFlowStats.collectionToday.slice(0, 5).map(({ party, balance, trust }) => {
+                const msg = buildReminderMessage({
+                  language: party.messageLanguage ?? 'hinglish',
+                  partyName: party.name,
+                  balancePaise: balance.totalDuePaise,
+                });
+                return (
+                  <div
+                    key={party.id}
+                    className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100"
+                  >
+                    <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
+                      <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
+                      <div className="text-[10px] text-rose-600 font-medium">
+                        {formatRupees(balance.totalDuePaise)} •{' '}
+                        {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Due / Promise aaj'}
+                      </div>
+                    </Link>
+                    {party.phone && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
+                          <Phone className="h-3.5 w-3.5" />
+                        </a>
+                        <a
+                          href={buildWhatsAppUrl(party.phone, msg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp')}
+                          className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Defaulter List */}
+        <div className="space-y-2">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            Defaulter List ({defaulters.length})
+          </div>
+          {defaulters.length === 0 ? (
+            <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 text-sm text-slate-500">
+              Sab clear hai! Is filter mein koi pending customer nahi hai.
+            </div>
+          ) : (
+            defaulters.map(({ party, balance, trust }) => {
+              const msg = buildReminderMessage({
+                language: party.messageLanguage ?? 'hinglish',
+                partyName: party.name,
+                balancePaise: balance.totalDuePaise,
+              });
+              const dotColor =
+                trust.signalColor === 'green'
+                  ? 'bg-emerald-500'
+                  : trust.signalColor === 'yellow'
+                  ? 'bg-amber-500'
+                  : 'bg-rose-600';
+
+              return (
+                <div
+                  key={party.id}
+                  className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
+                >
+                  <Link href={`/party/${party.id}`} className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotColor}`} />
+                      <span className="font-bold text-sm text-slate-900 truncate">
+                        {party.name}
+                      </span>
+                      {balance.isOverdue && (
+                        <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
+                        <Clock className="h-3 w-3" />
+                        {trust.overdueDays > 0
+                          ? `${trust.overdueDays} din overdue`
+                          : `${trust.pendingDays} din pending`}
+                      </span>
+                      {trust.daysSinceLastPayment !== null && (
+                        <span className="text-slate-500">
+                          • {trust.daysSinceLastPayment}d se payment nahi
+                        </span>
+                      )}
+                    </div>
+                    {party.promiseDate && (
+                      <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
+                        Promise: {formatDateIN(party.promiseDate)}
+                      </div>
+                    )}
+                  </Link>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="text-right">
+                      <div className="font-extrabold text-sm text-rose-600">
+                        {formatRupees(balance.totalDuePaise)}
+                      </div>
+                      {balance.interestPaise > 0 && (
+                        <div className="text-[10px] text-amber-700 font-medium">
+                          +{formatRupees(balance.interestPaise)} byaaj
+                        </div>
+                      )}
+                    </div>
+                    {party.phone && (
+                      <div className="flex items-center gap-1">
+                        <a
+                          href={`tel:${party.phone}`}
+                          className="p-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
+                          title="Call"
+                        >
+                          <Phone className="h-3.5 w-3.5" />
+                        </a>
+                        <a
+                          href={buildWhatsAppUrl(party.phone, msg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp', 'reminder')}
+                          className="p-2 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100"
+                          title="WhatsApp Reminder"
+                        >
+                          <MessageCircle className="h-3.5 w-3.5" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
       </div>
 
       <BottomNav />

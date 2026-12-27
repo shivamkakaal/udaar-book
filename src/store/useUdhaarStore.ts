@@ -98,6 +98,7 @@ export interface CashbookEntry {
   mode: 'cash' | 'online';
   category?: string;
   note?: string;
+  linkedTxId?: string;
   createdAt: string;
 }
 
@@ -121,6 +122,24 @@ export interface PartyBalanceSummary {
   isOverLimit: boolean;
 }
 
+export function resolvePartyPolicy(
+  bookPolicy: InterestPolicySnapshot,
+  partyOverride?: Partial<InterestPolicySnapshot> | null
+): InterestPolicySnapshot {
+  const interestEnabled = partyOverride?.interestEnabled ?? bookPolicy.interestEnabled;
+  if (!interestEnabled) {
+    return {
+      ...bookPolicy,
+      interestEnabled: false,
+    };
+  }
+  return {
+    ...bookPolicy,
+    ...partyOverride,
+    interestEnabled: true,
+  };
+}
+
 const DEFAULT_POLICY: InterestPolicySnapshot = {
   interestEnabled: true,
   graceValue: 30,
@@ -138,8 +157,8 @@ const DEFAULT_POLICY: InterestPolicySnapshot = {
 const INITIAL_BOOKS: Book[] = [
   {
     id: 'book-pgs',
-    name: 'Kathua Fresh',
-    shopName: 'Kathua Fresh',
+    name: 'Premium General Store',
+    shopName: 'Premium General Store, Kathua',
     upiId: 'shivam@upi',
     phone: '9876543210',
     defaultPolicy: DEFAULT_POLICY,
@@ -209,6 +228,8 @@ interface UdhaarState {
   cashbookEntries: CashbookEntry[];
   expenseCategories: string[];
   auditLogs: AuditLog[];
+  purgedPartyIds: string[];
+  purgedTxIds: string[];
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing' | 'error';
   syncError: string | null;
@@ -307,6 +328,7 @@ type QueuedSyncItem = { type: string; payload: unknown; audit?: unknown };
 
 let isFlushingQueue = false;
 let isHydrating = false;
+const inFlightSyncPromises = new Set<Promise<void>>();
 
 export function readOfflineQueue(): QueuedSyncItem[] {
   if (typeof window === 'undefined') return [];
@@ -376,17 +398,25 @@ async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?
 }
 
 async function syncToServer(type: string, payload: unknown, audit?: unknown) {
-  const item: QueuedSyncItem = { type, payload, audit };
-  const result = await sendSyncItem(item);
-  if (!result.ok) {
-    enqueueSyncItem(item, result.error);
-  } else {
-    useUdhaarStore.setState({
-      syncStatus: 'connected',
-      syncError: null,
-      lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-      pendingSyncCount: readOfflineQueue().length,
-    });
+  const task = (async () => {
+    const item: QueuedSyncItem = { type, payload, audit };
+    const result = await sendSyncItem(item);
+    if (!result.ok) {
+      enqueueSyncItem(item, result.error);
+    } else {
+      useUdhaarStore.setState({
+        syncStatus: 'connected',
+        syncError: null,
+        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+        pendingSyncCount: readOfflineQueue().length,
+      });
+    }
+  })();
+  inFlightSyncPromises.add(task);
+  try {
+    await task;
+  } finally {
+    inFlightSyncPromises.delete(task);
   }
 }
 
@@ -446,6 +476,8 @@ export const useUdhaarStore = create<UdhaarState>()(
       cashbookEntries: [],
       expenseCategories: DEFAULT_EXPENSE_CATEGORIES,
       auditLogs: [],
+      purgedPartyIds: [],
+      purgedTxIds: [],
       isHydrated: false,
       syncStatus: 'connected',
       syncError: null,
@@ -482,6 +514,10 @@ export const useUdhaarStore = create<UdhaarState>()(
         isHydrating = true;
         set({ syncStatus: 'syncing', syncError: null, pendingSyncCount: currentPending });
         try {
+          // Wait for any in-flight mutations (e.g. deleteParty / addTransaction) before pulling server state
+          if (inFlightSyncPromises.size > 0) {
+            await Promise.allSettled(Array.from(inFlightSyncPromises));
+          }
           const flushRes = await flushOfflineQueue();
           if (flushRes.remaining > 0) {
             set({
@@ -537,6 +573,8 @@ export const useUdhaarStore = create<UdhaarState>()(
           const serverTxIds = new Set<string>(
             (data.transactions ?? []).map((t: Record<string, unknown>) => String(t.id))
           );
+          const purgedPartySet = new Set<string>(get().purgedPartyIds);
+          const purgedTxSet = new Set<string>(get().purgedTxIds);
 
           const localParties = get().parties;
           const localTransactions = get().transactions;
@@ -544,49 +582,71 @@ export const useUdhaarStore = create<UdhaarState>()(
           let uploadedMissing = false;
           let reconcileError: string | null = null;
 
-          // Normalize & upload any unsynced local parties
-          const remappedLocalParties: Party[] = localParties.map((p) => {
-            if (!isUuid(p.id)) {
-              const newId = makeUuid();
-              partyIdRemap.set(p.id, newId);
-              return { ...p, id: newId, publicToken: newId, bookId: primaryBookId };
-            }
-            return p;
-          });
-          const remappedLocalTxs: Transaction[] = localTransactions.map((t) => {
-            const newPartyId = partyIdRemap.get(t.partyId) ?? t.partyId;
-            const newId = isUuid(t.id) ? t.id : makeUuid();
-            return { ...t, id: newId, partyId: newPartyId, bookId: primaryBookId };
-          });
+          // Normalize & upload any unsynced local parties (excluding purged ones)
+          const remappedLocalParties: Party[] = localParties
+            .filter((p) => !purgedPartySet.has(p.id))
+            .map((p) => {
+              if (!isUuid(p.id)) {
+                const newId = makeUuid();
+                partyIdRemap.set(p.id, newId);
+                return { ...p, id: newId, publicToken: newId, bookId: primaryBookId };
+              }
+              return p;
+            });
+          const remappedLocalTxs: Transaction[] = localTransactions
+            .filter((t) => !purgedTxSet.has(t.id))
+            .map((t) => {
+              const newPartyId = partyIdRemap.get(t.partyId) ?? t.partyId;
+              const newId = isUuid(t.id) ? t.id : makeUuid();
+              return { ...t, id: newId, partyId: newPartyId, bookId: primaryBookId };
+            });
           if (partyIdRemap.size > 0) {
             set({ parties: remappedLocalParties, transactions: remappedLocalTxs });
           }
 
-          for (const p of remappedLocalParties) {
-            if (serverPartyIds.has(p.id)) continue;
-            const result = await sendSyncItem({
-              type: 'ADD_PARTY',
-              payload: { ...p, bookId: primaryBookId },
-            });
-            if (!result.ok) {
-              reconcileError = result.error ?? 'Party sync failed';
-              enqueueSyncItem({ type: 'ADD_PARTY', payload: { ...p, bookId: primaryBookId } }, reconcileError);
-            } else {
-              uploadedMissing = true;
+          const missingParties = remappedLocalParties.filter(
+            (p) => !serverPartyIds.has(p.id) && !purgedPartySet.has(p.id)
+          );
+          if (missingParties.length > 0) {
+            const results = await Promise.all(
+              missingParties.map(async (p) => ({
+                p,
+                result: await sendSyncItem({
+                  type: 'ADD_PARTY',
+                  payload: { ...p, bookId: primaryBookId },
+                }),
+              }))
+            );
+            for (const { p, result } of results) {
+              if (!result.ok) {
+                reconcileError = result.error ?? 'Party sync failed';
+                enqueueSyncItem({ type: 'ADD_PARTY', payload: { ...p, bookId: primaryBookId } }, reconcileError);
+              } else {
+                uploadedMissing = true;
+              }
             }
           }
 
-          for (const tx of remappedLocalTxs) {
-            if (serverTxIds.has(tx.id)) continue;
-            const result = await sendSyncItem({
-              type: 'ADD_TRANSACTION',
-              payload: { ...tx, bookId: primaryBookId },
-            });
-            if (!result.ok) {
-              reconcileError = result.error ?? 'Entry sync failed';
-              enqueueSyncItem({ type: 'ADD_TRANSACTION', payload: { ...tx, bookId: primaryBookId } }, reconcileError);
-            } else {
-              uploadedMissing = true;
+          const missingTxs = remappedLocalTxs.filter(
+            (tx) => !serverTxIds.has(tx.id) && !purgedTxSet.has(tx.id) && !purgedPartySet.has(tx.partyId)
+          );
+          if (missingTxs.length > 0 && !reconcileError) {
+            const results = await Promise.all(
+              missingTxs.map(async (tx) => ({
+                tx,
+                result: await sendSyncItem({
+                  type: 'ADD_TRANSACTION',
+                  payload: { ...tx, bookId: primaryBookId },
+                }),
+              }))
+            );
+            for (const { tx, result } of results) {
+              if (!result.ok) {
+                reconcileError = result.error ?? 'Entry sync failed';
+                enqueueSyncItem({ type: 'ADD_TRANSACTION', payload: { ...tx, bookId: primaryBookId } }, reconcileError);
+              } else {
+                uploadedMissing = true;
+              }
             }
           }
 
@@ -618,57 +678,74 @@ export const useUdhaarStore = create<UdhaarState>()(
           }));
 
           const existingPartyMap = new Map(get().parties.map((p) => [p.id, p]));
-          const parties: Party[] = (data.parties ?? []).map((p: Record<string, unknown>) => {
-            const prev = existingPartyMap.get(String(p.id));
-            const tagMeta = parsePartyTags(p.tags);
-            return {
-              id: String(p.id),
-              bookId: String(p.book_id),
-              type: p.type as 'customer' | 'supplier',
-              name: String(p.name),
-              phone: String(p.phone ?? ''),
-              address: p.address ? String(p.address) : prev?.address,
-              gstin: tagMeta.gstin ?? prev?.gstin,
-              dueDate: tagMeta.dueDate ?? prev?.dueDate,
-              creditLimitPaise: p.credit_limit_paise ? Number(p.credit_limit_paise) : undefined,
-              interestOverride: (p.interest_override as Partial<InterestPolicySnapshot>) ?? null,
-              reminderOptOut: Boolean(p.reminder_opt_out),
-              messageLanguage: tagMeta.messageLanguage ?? prev?.messageLanguage ?? 'hinglish',
-              publicToken: String(p.id),
-              promiseDate: tagMeta.promiseDate ?? prev?.promiseDate,
-              isArchived: Boolean(p.is_archived),
-              createdAt: p.created_at ? String(p.created_at) : prev?.createdAt,
-            };
-          });
+          const parties: Party[] = (data.parties ?? [])
+            .filter((p: Record<string, unknown>) => {
+              const id = String(p.id);
+              const tags = Array.isArray(p.tags) ? (p.tags as unknown[]) : [];
+              return !purgedPartySet.has(id) && !tags.includes('purged_from_ui');
+            })
+            .map((p: Record<string, unknown>) => {
+              const prev = existingPartyMap.get(String(p.id));
+              const tagMeta = parsePartyTags(p.tags);
+              return {
+                id: String(p.id),
+                bookId: String(p.book_id),
+                type: p.type as 'customer' | 'supplier',
+                name: String(p.name),
+                phone: String(p.phone ?? ''),
+                address: p.address ? String(p.address) : prev?.address,
+                gstin: tagMeta.gstin ?? prev?.gstin,
+                dueDate: tagMeta.dueDate ?? prev?.dueDate,
+                creditLimitPaise: p.credit_limit_paise ? Number(p.credit_limit_paise) : undefined,
+                interestOverride: (p.interest_override as Partial<InterestPolicySnapshot>) ?? null,
+                reminderOptOut: Boolean(p.reminder_opt_out),
+                messageLanguage: tagMeta.messageLanguage ?? prev?.messageLanguage ?? 'hinglish',
+                publicToken: String(p.id),
+                promiseDate: tagMeta.promiseDate ?? prev?.promiseDate,
+                isArchived: Boolean(p.is_archived),
+                createdAt: p.created_at ? String(p.created_at) : prev?.createdAt,
+              };
+            });
 
+          const activeServerPartyIds = new Set(parties.map((p) => p.id));
           const existingTxMap = new Map(get().transactions.map((t) => [t.id, t]));
-          const transactions: Transaction[] = (data.transactions ?? []).map((t: Record<string, unknown>) => {
-            const prev = existingTxMap.get(String(t.id));
-            const rawSnap = (t.policy_snapshot as Record<string, unknown>) ?? {};
-            const mode = rawSnap._paymentMode as Transaction['paymentMode'] | undefined;
-            const voidReason = t.void_reason ? String(t.void_reason) : undefined;
-            return {
-              id: String(t.id),
-              bookId: String(t.book_id),
-              partyId: String(t.party_id),
-              direction: t.direction as 'gave' | 'got',
-              amountPaise: Number(t.amount_paise),
-              entryDate: String(t.entry_date),
-              dueDate: String(t.due_date ?? t.entry_date),
-              interestFreeTill: String(t.interest_free_till ?? t.entry_date),
-              policySnapshot: (t.policy_snapshot as InterestPolicySnapshot) ?? DEFAULT_POLICY,
-              note: t.note ? String(t.note) : undefined,
-              billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : undefined,
-              voiceNoteUrl: prev?.voiceNoteUrl,
-              paymentMode: mode ?? prev?.paymentMode,
-              isOpeningBalance: Boolean(t.is_opening_balance),
-              isVoid: Boolean(t.is_void),
-              voidReason,
-              archivedFromUi: voidReason === 'ARCHIVED_FROM_UI',
-              createdBy: 'Owner',
-              createdAt: String(t.created_at),
-            };
-          });
+          const transactions: Transaction[] = (data.transactions ?? [])
+            .filter((t: Record<string, unknown>) => {
+              const id = String(t.id);
+              const reason = t.void_reason ? String(t.void_reason) : '';
+              return (
+                !purgedTxSet.has(id) &&
+                reason !== 'PURGED_FROM_UI' &&
+                activeServerPartyIds.has(String(t.party_id))
+              );
+            })
+            .map((t: Record<string, unknown>) => {
+              const prev = existingTxMap.get(String(t.id));
+              const rawSnap = (t.policy_snapshot as Record<string, unknown>) ?? {};
+              const mode = rawSnap._paymentMode as Transaction['paymentMode'] | undefined;
+              const voidReason = t.void_reason ? String(t.void_reason) : undefined;
+              return {
+                id: String(t.id),
+                bookId: String(t.book_id),
+                partyId: String(t.party_id),
+                direction: t.direction as 'gave' | 'got',
+                amountPaise: Number(t.amount_paise),
+                entryDate: String(t.entry_date),
+                dueDate: String(t.due_date ?? t.entry_date),
+                interestFreeTill: String(t.interest_free_till ?? t.entry_date),
+                policySnapshot: (t.policy_snapshot as InterestPolicySnapshot) ?? DEFAULT_POLICY,
+                note: t.note ? String(t.note) : undefined,
+                billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : undefined,
+                voiceNoteUrl: prev?.voiceNoteUrl,
+                paymentMode: mode ?? prev?.paymentMode,
+                isOpeningBalance: Boolean(t.is_opening_balance),
+                isVoid: Boolean(t.is_void),
+                voidReason,
+                archivedFromUi: voidReason === 'ARCHIVED_FROM_UI',
+                createdBy: 'Owner',
+                createdAt: String(t.created_at),
+              };
+            });
 
           const adjustments: Adjustment[] = (data.adjustments ?? []).map((a: Record<string, unknown>) => ({
             id: String(a.id),
@@ -693,9 +770,14 @@ export const useUdhaarStore = create<UdhaarState>()(
             createdAt: String(l.created_at),
           }));
 
+          const currentActive = get().activeBookId;
+          const nextActiveBookId = books.some((b) => b.id === currentActive)
+            ? currentActive
+            : books[0].id;
+
           set({
             books,
-            activeBookId: books[0].id,
+            activeBookId: nextActiveBookId,
             parties,
             transactions,
             adjustments,
@@ -733,10 +815,23 @@ export const useUdhaarStore = create<UdhaarState>()(
 
       addBook: (book) => {
         const id = makeUuid();
+        const newBook: Book = { ...book, id };
+        const audit = {
+          id: `log-${Date.now()}`,
+          bookId: id,
+          actorName: `User (${get().currentRole})`,
+          action: 'BOOK_ADDED',
+          entityType: 'book',
+          entityId: id,
+          details: `Created book: ${book.name}`,
+          createdAt: new Date().toISOString(),
+        };
         set((s) => ({
-          books: [...s.books, { ...book, id }],
+          books: [...s.books, newBook],
           activeBookId: id,
+          auditLogs: [audit, ...s.auditLogs],
         }));
+        syncToServer('ADD_BOOK', newBook, audit);
         return id;
       },
 
@@ -942,9 +1037,31 @@ export const useUdhaarStore = create<UdhaarState>()(
       },
 
       purgeParty: (partyId) =>
-        set((s) => ({
-          parties: s.parties.filter((p) => p.id !== partyId),
-        })),
+        set((s) => {
+          const party = s.parties.find((p) => p.id === partyId);
+          const bookId = party?.bookId ?? s.activeBookId;
+          const audit = {
+            id: `log-${Date.now()}`,
+            bookId,
+            actorName: `User (${s.currentRole})`,
+            action: 'PARTY_PURGED',
+            entityType: 'party',
+            entityId: partyId,
+            details: `Permanently removed ${party?.name ?? partyId} from app UI`,
+            createdAt: new Date().toISOString(),
+          };
+          syncToServer('PURGE_PARTY', { partyId, bookId }, audit);
+          const removedTxIds = new Set(s.transactions.filter((t) => t.partyId === partyId).map((t) => t.id));
+          return {
+            parties: s.parties.filter((p) => p.id !== partyId),
+            transactions: s.transactions.filter((t) => t.partyId !== partyId),
+            cashbookEntries: s.cashbookEntries.filter((c) => !c.linkedTxId || !removedTxIds.has(c.linkedTxId)),
+            purgedPartyIds: s.purgedPartyIds.includes(partyId)
+              ? s.purgedPartyIds
+              : [...s.purgedPartyIds, partyId],
+            auditLogs: [audit, ...s.auditLogs],
+          };
+        }),
 
       logReminder: (bookId, partyId, partyName, channel, kind = 'reminder') =>
         set((s) => {
@@ -1004,11 +1121,10 @@ export const useUdhaarStore = create<UdhaarState>()(
         const state = get();
         const book = state.books.find((b) => b.id === bookId) ?? state.books[0];
         const party = state.parties.find((p) => p.id === partyId);
-        const effectivePolicy: InterestPolicySnapshot = {
-          ...book.defaultPolicy,
-          ...(party?.interestOverride ?? {}),
-          ...(isOpeningBalance ? { interestEnabled: false } : {}),
-        };
+        const resolvedPartyPolicy = resolvePartyPolicy(book.defaultPolicy, party?.interestOverride);
+        const effectivePolicy: InterestPolicySnapshot = isOpeningBalance
+          ? { ...resolvedPartyPolicy, interestEnabled: false }
+          : resolvedPartyPolicy;
 
         const resolvedDueDate =
           dueDate ||
@@ -1051,8 +1167,26 @@ export const useUdhaarStore = create<UdhaarState>()(
           createdAt: new Date().toISOString(),
         };
 
+        const autoCashbookEntry: CashbookEntry | null =
+          direction === 'got' && paymentMode === 'cash' && !isOpeningBalance
+            ? {
+                id: makeUuid(),
+                bookId,
+                date: entryDate,
+                kind: 'in',
+                amountPaise,
+                mode: 'cash',
+                note: `Cash received: ${party?.name ?? 'Party'}${note ? ` - ${note}` : ''}`,
+                linkedTxId: newTx.id,
+                createdAt: new Date().toISOString(),
+              }
+            : null;
+
         set((s) => ({
           transactions: [newTx, ...s.transactions],
+          cashbookEntries: autoCashbookEntry
+            ? [autoCashbookEntry, ...s.cashbookEntries]
+            : s.cashbookEntries,
           auditLogs: [audit, ...s.auditLogs],
         }));
         syncToServer('ADD_TRANSACTION', newTx, audit);
@@ -1079,6 +1213,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             transactions: s.transactions.map((t) =>
               t.id === txId ? { ...t, isVoid: true, voidReason: reason } : t
             ),
+            cashbookEntries: s.cashbookEntries.filter((c) => c.linkedTxId !== txId),
             auditLogs: [audit, ...s.auditLogs],
           };
         }),
@@ -1087,6 +1222,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         set((s) => {
           const tx = s.transactions.find((t) => t.id === txId);
           if (!tx) return s;
+          const party = s.parties.find((p) => p.id === tx.partyId);
           const audit = {
             id: `log-${Date.now()}`,
             bookId: tx.bookId,
@@ -1098,10 +1234,29 @@ export const useUdhaarStore = create<UdhaarState>()(
             createdAt: new Date().toISOString(),
           };
           syncToServer('RESTORE_TRANSACTION', { txId, bookId: tx.bookId }, audit);
+          const shouldRestoreCashbook =
+            tx.direction === 'got' &&
+            tx.paymentMode === 'cash' &&
+            !tx.isOpeningBalance &&
+            !s.cashbookEntries.some((c) => c.linkedTxId === txId);
+          const restoredCb: CashbookEntry | null = shouldRestoreCashbook
+            ? {
+                id: makeUuid(),
+                bookId: tx.bookId,
+                date: tx.entryDate,
+                kind: 'in',
+                amountPaise: tx.amountPaise,
+                mode: 'cash',
+                note: `Cash received: ${party?.name ?? 'Party'}${tx.note ? ` - ${tx.note}` : ''}`,
+                linkedTxId: tx.id,
+                createdAt: new Date().toISOString(),
+              }
+            : null;
           return {
             transactions: s.transactions.map((t) =>
               t.id === txId ? { ...t, isVoid: false, voidReason: undefined, archivedFromUi: false } : t
             ),
+            cashbookEntries: restoredCb ? [restoredCb, ...s.cashbookEntries] : s.cashbookEntries,
             auditLogs: [audit, ...s.auditLogs],
           };
         }),
@@ -1125,19 +1280,41 @@ export const useUdhaarStore = create<UdhaarState>()(
             transactions: s.transactions.map((t) =>
               t.id === txId ? { ...t, isVoid: true, archivedFromUi: true, voidReason: 'ARCHIVED_FROM_UI' } : t
             ),
+            cashbookEntries: s.cashbookEntries.filter((c) => c.linkedTxId !== txId),
             auditLogs: [audit, ...s.auditLogs],
           };
         }),
 
       purgeTransaction: (txId) =>
-        set((s) => ({
-          transactions: s.transactions.filter((t) => t.id !== txId),
-        })),
+        set((s) => {
+          const tx = s.transactions.find((t) => t.id === txId);
+          const bookId = tx?.bookId ?? s.activeBookId;
+          const audit = {
+            id: `log-${Date.now()}`,
+            bookId,
+            actorName: `User (${s.currentRole})`,
+            action: 'ENTRY_PURGED',
+            entityType: 'transaction',
+            entityId: txId,
+            details: `Permanently removed entry ${tx ? `₹${(tx.amountPaise / 100).toFixed(2)}` : txId} from app UI`,
+            createdAt: new Date().toISOString(),
+          };
+          syncToServer('PURGE_TRANSACTION', { txId, bookId }, audit);
+          return {
+            transactions: s.transactions.filter((t) => t.id !== txId),
+            cashbookEntries: s.cashbookEntries.filter((c) => c.linkedTxId !== txId),
+            purgedTxIds: s.purgedTxIds.includes(txId)
+              ? s.purgedTxIds
+              : [...s.purgedTxIds, txId],
+            auditLogs: [audit, ...s.auditLogs],
+          };
+        }),
 
       editTransaction: (txId, updates) =>
         set((s) => {
           const tx = s.transactions.find((t) => t.id === txId);
           if (!tx) return s;
+          const party = s.parties.find((p) => p.id === tx.partyId);
           const audit = {
             id: `log-${Date.now()}`,
             bookId: tx.bookId,
@@ -1160,6 +1337,16 @@ export const useUdhaarStore = create<UdhaarState>()(
                     ...(updates.billPhotoUrl !== undefined ? { billPhotoUrl: updates.billPhotoUrl } : {}),
                   }
                 : t
+            ),
+            cashbookEntries: s.cashbookEntries.map((c) =>
+              c.linkedTxId === txId
+                ? {
+                    ...c,
+                    amountPaise: updates.amountPaise,
+                    date: updates.entryDate,
+                    note: `Cash received: ${party?.name ?? 'Party'}${updates.note ? ` - ${updates.note}` : ''}`,
+                  }
+                : c
             ),
             auditLogs: [audit, ...s.auditLogs],
           };
@@ -1298,6 +1485,8 @@ export const useUdhaarStore = create<UdhaarState>()(
         cashbookEntries: state.cashbookEntries,
         expenseCategories: state.expenseCategories,
         auditLogs: state.auditLogs,
+        purgedPartyIds: state.purgedPartyIds,
+        purgedTxIds: state.purgedTxIds,
         autoSendMessage: state.autoSendMessage,
         messageChannel: state.messageChannel,
         partySortBy: state.partySortBy,

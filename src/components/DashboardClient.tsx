@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -11,30 +11,44 @@ import {
   ArrowUpRight,
   ChevronRight,
   UserPlus,
-  Phone,
-  MessageCircle,
   Wifi,
   WifiOff,
   RefreshCw,
   ArrowUpDown,
+  Settings,
   X,
 } from 'lucide-react';
 import { useUdhaarStore, PartySortBy } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST } from '@/lib/format';
+import { formatRupees, formatDateIN, todayIST } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
 import { InstallPromptBanner } from './InstallPromptBanner';
 
+function subscribePersistHydration(cb: () => void) {
+  if (!useUdhaarStore.persist) return () => {};
+  return useUdhaarStore.persist.onFinishHydration(cb);
+}
+
+function getPersistHydrated() {
+  return useUdhaarStore.persist ? useUdhaarStore.persist.hasHydrated() : true;
+}
+
 export function DashboardClient() {
   const router = useRouter();
+  const hasLocalHydrated = useSyncExternalStore(
+    subscribePersistHydration,
+    getPersistHydrated,
+    () => false
+  );
+
   const {
     books,
     activeBookId,
     setActiveBook,
+    addBook,
     parties,
     transactions,
-    adjustments,
     getPartyBalance,
     addParty,
     hydrateFromServer,
@@ -44,10 +58,10 @@ export function DashboardClient() {
     syncJustCompleted,
     lastSyncAt,
     pendingSyncCount,
+    isHydrated,
     partySortBy,
     setPartySortBy,
     setModalOpen,
-    logReminder,
   } = useUdhaarStore();
 
   useEffect(() => {
@@ -73,11 +87,12 @@ export function DashboardClient() {
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'all' | 'you_get' | 'you_give' | 'settled' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
+  const [showAddBook, setShowAddBook] = useState(false);
 
   useEffect(() => {
-    setModalOpen(showAddParty);
+    setModalOpen(showAddParty || showAddBook);
     return () => setModalOpen(false);
-  }, [showAddParty, setModalOpen]);
+  }, [showAddParty, showAddBook, setModalOpen]);
 
   const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
 
@@ -94,10 +109,21 @@ export function DashboardClient() {
   const [newInterestEnabled, setNewInterestEnabled] = useState(false);
   const [newGraceDays, setNewGraceDays] = useState(String(activeBook.defaultPolicy.graceValue));
   const [newRatePercent, setNewRatePercent] = useState(String(activeBook.defaultPolicy.ratePercent));
+
+  // Add book form state
+  const [bookName, setBookName] = useState('');
+  const [bookShopName, setBookShopName] = useState('');
+  const [bookUpi, setBookUpi] = useState(activeBook.upiId || 'shivam@upi');
+  const [bookPhone, setBookPhone] = useState(activeBook.phone || '');
+
   const bookParties = useMemo(
     () => parties.filter((p) => p.bookId === activeBook.id),
     [parties, activeBook.id]
   );
+
+  // Show loading skeleton ONLY when local storage hasn't finished hydrating OR first-ever empty sync is running
+  const showInitialLoading =
+    !hasLocalHydrated || (!isHydrated && parties.length === 0 && syncStatus === 'syncing');
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
@@ -111,7 +137,7 @@ export function DashboardClient() {
       const latestActivity = latestTxDate || p.createdAt?.slice(0, 10) || '1970-01-01';
       return { party: p, balance, trust, latestActivity };
     });
-  }, [bookParties, getPartyBalance, transactions, adjustments]);
+  }, [bookParties, getPartyBalance, transactions]);
 
   const totals = useMemo(() => {
     let milega = 0;
@@ -132,42 +158,6 @@ export function DashboardClient() {
     return { milega, denaHai, overdueCount, totalInterest };
   }, [partySummaries]);
 
-  const cashFlowStats = useMemo(() => {
-    const today = todayIST();
-    const weekAgo = addDays(today, -7);
-    let weeklyCollected = 0;
-    for (const tx of transactions) {
-      if (tx.bookId !== activeBook.id || tx.isVoid || tx.archivedFromUi) continue;
-      if (tx.direction === 'got' && tx.entryDate >= weekAgo && tx.entryDate <= today) {
-        weeklyCollected += tx.amountPaise;
-      }
-    }
-
-    const ageing = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
-    const promiseToday: typeof partySummaries = [];
-    const collectionToday: typeof partySummaries = [];
-
-    for (const item of partySummaries) {
-      if (item.party.isArchived || item.party.type !== 'customer' || item.balance.totalDuePaise <= 0) {
-        continue;
-      }
-      const d = item.trust.overdueDays;
-      if (d >= 60) ageing['60+'] += item.balance.totalDuePaise;
-      else if (d >= 31) ageing['31-60'] += item.balance.totalDuePaise;
-      else if (d >= 16) ageing['16-30'] += item.balance.totalDuePaise;
-      else ageing['0-15'] += item.balance.totalDuePaise;
-
-      if (item.party.promiseDate === today) {
-        promiseToday.push(item);
-      }
-      if (item.balance.isOverdue || item.party.dueDate === today || item.party.promiseDate === today) {
-        collectionToday.push(item);
-      }
-    }
-
-    return { weeklyCollected, ageing, promiseToday, collectionToday };
-  }, [transactions, activeBook.id, partySummaries]);
-
   const filtered = useMemo(() => {
     const list = partySummaries.filter(({ party, balance }) => {
       if (tab === 'archived') return Boolean(party.isArchived);
@@ -178,10 +168,7 @@ export function DashboardClient() {
       if (tab === 'overdue' && !balance.isOverdue) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
-        return (
-          party.name.toLowerCase().includes(q) ||
-          party.phone.includes(q)
-        );
+        return party.name.toLowerCase().includes(q) || party.phone.includes(q);
       }
       return true;
     });
@@ -194,6 +181,13 @@ export function DashboardClient() {
       return b.latestActivity.localeCompare(a.latestActivity);
     });
   }, [partySummaries, tab, search, partySortBy]);
+
+  const openAddPartyModal = () => {
+    setNewInterestEnabled(false);
+    setNewGraceDays(String(activeBook.defaultPolicy.graceValue));
+    setNewRatePercent(String(activeBook.defaultPolicy.ratePercent));
+    setShowAddParty(true);
+  };
 
   const handleAddParty = (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,9 +206,9 @@ export function DashboardClient() {
       openingDirection: newOpeningDir,
       creditLimitPaise: newLimit ? Math.round(Number(newLimit) * 100) : undefined,
       interestOverride:
-        newType === 'customer'
+        newType === 'customer' && newInterestEnabled
           ? {
-              interestEnabled: newInterestEnabled,
+              interestEnabled: true,
               graceValue: Math.max(0, Number(newGraceDays) || 0),
               graceUnit: 'days',
               ratePercent: Math.max(0, Number(newRatePercent) || 0),
@@ -238,37 +232,81 @@ export function DashboardClient() {
     router.push(`/party/${newId}`);
   };
 
+  const handleAddBook = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bookName.trim()) return;
+    addBook({
+      name: bookName.trim(),
+      shopName: bookShopName.trim() || bookName.trim(),
+      upiId: bookUpi.trim() || 'shivam@upi',
+      phone: bookPhone.trim(),
+      defaultPolicy: activeBook.defaultPolicy,
+      managerWaiverLimitPaise: activeBook.managerWaiverLimitPaise,
+    });
+    setBookName('');
+    setBookShopName('');
+    setShowAddBook(false);
+  };
+
+  const syncChipLabel =
+    syncStatus === 'offline'
+      ? pendingSyncCount > 0
+        ? `Offline · ${pendingSyncCount} pending`
+        : 'Offline'
+      : syncStatus === 'syncing'
+      ? pendingSyncCount > 0
+        ? `Syncing (${pendingSyncCount} pending)...`
+        : 'Syncing...'
+      : pendingSyncCount > 0
+      ? `${pendingSyncCount} pending sync`
+      : syncJustCompleted
+      ? 'Synced ✓'
+      : lastSyncAt
+      ? `Synced ${lastSyncAt}`
+      : 'Online';
+
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
-      {/* Header & Book Switcher - UdhaarBook Brand Theme */}
+      {/* Clean Top Header: Book Name, Sync Status, Settings Icon */}
       <header className="bg-white px-4 pt-4 pb-4 border-b border-slate-100">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 mb-3.5">
+          <div className="flex items-center gap-2 min-w-0">
             <img
               src="/logo.jpg"
               alt="UdhaarBook"
-              className="h-10 w-10 rounded-xl object-cover border border-slate-200 shadow-xs"
+              className="h-9 w-9 rounded-xl object-cover border border-slate-200 shadow-xs shrink-0"
             />
-            <div>
+            <div className="min-w-0">
               <div className="text-sm font-extrabold tracking-tight text-slate-900">
                 Udhaar<span className="text-emerald-600">Book</span>
               </div>
               <select
                 value={activeBook.id}
-                onChange={(e) => setActiveBook(e.target.value)}
-                className="text-xs font-semibold text-slate-600 bg-transparent focus:outline-none -ml-0.5"
+                onChange={(e) => {
+                  if (e.target.value === '__add_new__') {
+                    setBookUpi(activeBook.upiId || 'shivam@upi');
+                    setBookPhone(activeBook.phone || '');
+                    setShowAddBook(true);
+                  } else {
+                    setActiveBook(e.target.value);
+                  }
+                }}
+                aria-label="Select book"
+                className="text-xs font-semibold text-slate-700 bg-transparent focus:outline-none -ml-0.5 max-w-[165px] truncate"
               >
                 {books.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.name}
                   </option>
                 ))}
+                <option value="__add_new__">+ Add New Book</option>
               </select>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
+
+          <div className="flex items-center gap-1.5 shrink-0">
             <span
-              className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+              className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded-full font-semibold ${
                 syncStatus === 'offline' || pendingSyncCount > 0
                   ? 'bg-amber-50 text-amber-800 border border-amber-200'
                   : syncStatus === 'error'
@@ -281,19 +319,7 @@ export function DashboardClient() {
               ) : (
                 <Wifi className="h-2.5 w-2.5" />
               )}
-              {syncStatus === 'offline'
-                ? pendingSyncCount > 0
-                  ? `Offline · ${pendingSyncCount} pending sync`
-                  : 'Offline'
-                : syncStatus === 'syncing'
-                ? 'Syncing...'
-                : pendingSyncCount > 0
-                ? `${pendingSyncCount} pending sync`
-                : syncJustCompleted
-                ? 'Sab sync ho gaya ✓'
-                : lastSyncAt
-                ? `Synced ${lastSyncAt}`
-                : 'Online'}
+              {syncChipLabel}
             </span>
             <button
               type="button"
@@ -302,10 +328,18 @@ export function DashboardClient() {
               title="Sync Now"
               className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3 w-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
             </button>
+            <Link
+              href="/settings"
+              title="Settings"
+              className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </Link>
           </div>
         </div>
+
         {syncError && (
           <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-center justify-between gap-2">
             <span className="truncate">Sync fail: {syncError}</span>
@@ -319,17 +353,21 @@ export function DashboardClient() {
           </div>
         )}
 
-        {/* Summary Cards */}
+        {/* You'll Get & You'll Give Totals */}
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-rose-50/70 border border-rose-100 rounded-2xl p-3.5">
             <div className="flex items-center gap-1 text-xs font-semibold text-rose-600 mb-1">
               <ArrowDownLeft className="h-3.5 w-3.5" />
-              <span>Aapko Milega</span>
+              <span>You&apos;ll Get</span>
             </div>
-            <div className="text-xl font-extrabold text-rose-700 tracking-tight">
-              {formatRupees(totals.milega)}
-            </div>
-            {totals.totalInterest > 0 && (
+            {showInitialLoading ? (
+              <div className="h-7 w-24 rounded-lg bg-rose-200/60 animate-pulse" />
+            ) : (
+              <div className="text-xl font-extrabold text-rose-700 tracking-tight">
+                {formatRupees(totals.milega)}
+              </div>
+            )}
+            {!showInitialLoading && totals.totalInterest > 0 && (
               <div className="text-[11px] text-rose-600/80 mt-0.5 font-medium">
                 +{formatRupees(totals.totalInterest)} byaaj
               </div>
@@ -339,165 +377,25 @@ export function DashboardClient() {
           <div className="bg-emerald-50/70 border border-emerald-100 rounded-2xl p-3.5">
             <div className="flex items-center gap-1 text-xs font-semibold text-emerald-600 mb-1">
               <ArrowUpRight className="h-3.5 w-3.5" />
-              <span>Aapko Dena Hai</span>
+              <span>You&apos;ll Give</span>
             </div>
-            <div className="text-xl font-extrabold text-emerald-700 tracking-tight">
-              {formatRupees(totals.denaHai)}
-            </div>
-            <div className="text-[11px] text-emerald-700/80 mt-0.5 font-medium">
-              Overdue: {totals.overdueCount} parties
-            </div>
+            {showInitialLoading ? (
+              <div className="h-7 w-24 rounded-lg bg-emerald-200/60 animate-pulse" />
+            ) : (
+              <div className="text-xl font-extrabold text-emerald-700 tracking-tight">
+                {formatRupees(totals.denaHai)}
+              </div>
+            )}
+            {!showInitialLoading && (
+              <div className="text-[11px] text-emerald-700/80 mt-0.5 font-medium">
+                Overdue: {totals.overdueCount} parties
+              </div>
+            )}
           </div>
         </div>
       </header>
 
       <InstallPromptBanner />
-
-      {/* Cash Flow Dashboard + Ageing + Promise Today */}
-      <div className="mx-4 mt-3 space-y-2.5">
-        <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-3 shadow-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-900">Cash Flow Dashboard</span>
-            <Link
-              href="/defaulters"
-              className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full hover:bg-rose-100"
-            >
-              Defaulter List →
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <div className="bg-emerald-50/70 border border-emerald-100 rounded-xl p-2.5">
-              <div className="text-[10px] font-semibold text-emerald-700">Is Hafte Aaya (7 Din)</div>
-              <div className="text-base font-extrabold text-emerald-700 mt-0.5">
-                {formatRupees(cashFlowStats.weeklyCollected)}
-              </div>
-            </div>
-            <div className="bg-rose-50/70 border border-rose-100 rounded-xl p-2.5">
-              <div className="text-[10px] font-semibold text-rose-700">Kul Fansa Hua</div>
-              <div className="text-base font-extrabold text-rose-700 mt-0.5">
-                {formatRupees(totals.milega)}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-              Ageing (Kahan Kitna Fansa Hai)
-            </div>
-            <div className="grid grid-cols-4 gap-1.5 text-center">
-              {(
-                [
-                  { label: '0-15d', val: cashFlowStats.ageing['0-15'], cls: 'text-slate-800' },
-                  { label: '16-30d', val: cashFlowStats.ageing['16-30'], cls: 'text-amber-700' },
-                  { label: '31-60d', val: cashFlowStats.ageing['31-60'], cls: 'text-orange-700' },
-                  { label: '60+d', val: cashFlowStats.ageing['60+'], cls: 'text-rose-700' },
-                ] as const
-              ).map((b) => (
-                <Link
-                  key={b.label}
-                  href="/defaulters"
-                  className="bg-slate-50 border border-slate-100 rounded-lg p-1.5 hover:border-slate-300"
-                >
-                  <div className="text-[10px] text-slate-500 font-medium">{b.label}</div>
-                  <div className={`text-[11px] font-extrabold mt-0.5 truncate ${b.cls}`}>
-                    {formatRupees(b.val)}
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        {cashFlowStats.promiseToday.length > 0 && (
-          <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-3 space-y-1.5">
-            <div className="text-xs font-bold text-indigo-900">
-              Aaj Vaada Kiya Tha ({cashFlowStats.promiseToday.length})
-            </div>
-            {cashFlowStats.promiseToday.map(({ party, balance }) => {
-              const msg = buildReminderMessage({
-                language: party.messageLanguage ?? 'hinglish',
-                partyName: party.name,
-                balancePaise: balance.totalDuePaise,
-              });
-              return (
-                <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-indigo-100">
-                  <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
-                    <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
-                    <div className="text-[10px] text-indigo-700 font-medium">
-                      Vaada Aaj • {formatRupees(balance.totalDuePaise)}
-                    </div>
-                  </Link>
-                  {party.phone && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
-                        <Phone className="h-3.5 w-3.5" />
-                      </a>
-                      <a
-                        href={buildWhatsAppUrl(party.phone, msg)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => logReminder(activeBook.id, party.id, party.name, 'whatsapp')}
-                        className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                      </a>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {cashFlowStats.collectionToday.length > 0 && (
-          <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-amber-900">
-                Aaj Wasooli ({cashFlowStats.collectionToday.length})
-              </span>
-              <Link href="/defaulters" className="text-[11px] font-semibold text-amber-800 underline">
-                Sab Dekhein
-              </Link>
-            </div>
-            <div className="space-y-1.5">
-              {cashFlowStats.collectionToday.slice(0, 3).map(({ party, balance, trust }) => {
-                const msg = buildReminderMessage({
-                  language: party.messageLanguage ?? 'hinglish',
-                  partyName: party.name,
-                  balancePaise: balance.totalDuePaise,
-                });
-                return (
-                  <div key={party.id} className="flex items-center justify-between bg-white px-2.5 py-2 rounded-xl border border-amber-100">
-                    <Link href={`/party/${party.id}`} className="min-w-0 pr-2 flex-1">
-                      <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
-                      <div className="text-[10px] text-rose-600 font-medium">
-                        {formatRupees(balance.totalDuePaise)} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Due / Promise aaj'}
-                      </div>
-                    </Link>
-                    {party.phone && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        <a href={`tel:${party.phone}`} className="p-1.5 bg-slate-100 text-slate-700 rounded-lg">
-                          <Phone className="h-3.5 w-3.5" />
-                        </a>
-                        <a
-                          href={buildWhatsAppUrl(party.phone, msg)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => logReminder(activeBook.id, party.id, party.name, 'whatsapp')}
-                          className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
 
       {/* Search, Sort & Filter */}
       <div className="px-4 pt-3 pb-2 space-y-2.5">
@@ -555,110 +453,172 @@ export function DashboardClient() {
         </div>
       </div>
 
-      {/* Party List */}
-      <div className="flex-1 px-4 space-y-2.5 pb-56">
-        {filtered.length === 0 ? (
+      {/* Simple Khatabook-Style Party List: Naam, Last Date, Amount, Hara/Peela/Laal Nishan */}
+      <div className="flex-1 px-4 space-y-2 pb-44">
+        {showInitialLoading ? (
+          <div className="text-center py-10 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
+            Data load ho raha hai...
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="text-center py-12 text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
-            Koi party nahi mili. Naya customer add karein!
+            Koi party nahi mili. Neeche Add Customer dabayein!
           </div>
         ) : (
-          filtered.map(({ party, balance, trust }) => (
-            <Link
-              key={party.id}
-              href={`/party/${party.id}`}
-              className={`flex items-center justify-between p-3.5 rounded-xl border transition-colors ${
-                balance.isOverdue
-                  ? 'bg-rose-50/50 border-rose-300 hover:border-rose-400'
-                  : 'bg-white border-slate-200 hover:border-teal-300'
-              }`}
-            >
-              <div className="min-w-0 flex-1 pr-3">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span
-                    className={`font-semibold truncate ${
-                      balance.isOverdue ? 'text-rose-700' : 'text-slate-900'
-                    }`}
-                  >
-                    {party.name}
-                  </span>
-                  {party.type === 'customer' && (
+          filtered.map(({ party, balance, trust, latestActivity }) => {
+            const signalDot =
+              party.type === 'supplier'
+                ? 'bg-slate-400'
+                : trust.signalColor === 'green'
+                ? 'bg-emerald-500'
+                : trust.signalColor === 'yellow'
+                ? 'bg-amber-500'
+                : 'bg-rose-600';
+
+            return (
+              <Link
+                key={party.id}
+                href={`/party/${party.id}`}
+                className={`flex items-center justify-between p-3.5 rounded-xl border transition-colors ${
+                  balance.isOverdue
+                    ? 'bg-rose-50/40 border-rose-200 hover:border-rose-300'
+                    : 'bg-white border-slate-200 hover:border-teal-300'
+                }`}
+              >
+                <div className="min-w-0 flex-1 pr-3">
+                  <div className="flex items-center gap-2">
                     <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                        trust.label === 'Trusted'
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : trust.label === 'Average'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-rose-100 text-rose-800'
+                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${signalDot}`}
+                      title={party.type === 'customer' ? trust.signalTitle : 'Supplier'}
+                    />
+                    <span
+                      className={`font-semibold text-sm truncate ${
+                        balance.isOverdue ? 'text-rose-700' : 'text-slate-900'
                       }`}
                     >
-                      {trust.label} ({trust.score})
+                      {party.name}
                     </span>
-                  )}
-                  {balance.isOverdue && (
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700">
-                      <AlertTriangle className="h-2.5 w-2.5" />
-                      Overdue
-                    </span>
-                  )}
-                  {balance.isOverLimit && (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">
-                      Limit Paar
-                    </span>
-                  )}
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  {party.phone} • {party.type === 'customer' ? 'Customer' : 'Supplier'}
-                </div>
-                {balance.nextDueDate && balance.totalDuePaise > 0 && (
-                  <div className="text-[11px] text-slate-500 mt-0.5">
-                    Due: {formatDateIN(balance.nextDueDate)}
-                    {trust.overdueDays > 0 && (
-                      <span className="text-rose-600 font-semibold"> • {trust.overdueDays}d late</span>
-                    )}
-                    {party.promiseDate && (
-                      <span className="text-indigo-600 font-semibold"> • Promise: {formatDateIN(party.promiseDate)}</span>
+                    {balance.isOverdue && (
+                      <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
                     )}
                   </div>
-                )}
-              </div>
+                  <div className="text-xs text-slate-500 mt-0.5 pl-4">
+                    {latestActivity !== '1970-01-01' ? formatDateIN(latestActivity) : 'New'}
+                    {' • '}
+                    {party.type === 'customer' ? 'Customer' : 'Supplier'}
+                  </div>
+                </div>
 
-              <div className="flex items-center gap-2">
-                <div className="text-right">
-                  <div
-                    className={`font-bold text-sm ${
-                      party.type === 'customer' ? 'text-rose-600' : 'text-emerald-600'
-                    }`}
-                  >
-                    {formatRupees(balance.totalDuePaise)}
-                  </div>
-                  {balance.interestPaise > 0 && (
-                    <div className="text-[10px] text-amber-700 font-medium">
-                      +{formatRupees(balance.interestPaise)} byaaj
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right">
+                    <div
+                      className={`font-bold text-sm ${
+                        balance.totalDuePaise === 0
+                          ? 'text-slate-500'
+                          : party.type === 'customer'
+                          ? 'text-rose-600'
+                          : 'text-emerald-600'
+                      }`}
+                    >
+                      {formatRupees(balance.totalDuePaise)}
                     </div>
-                  )}
+                    {balance.interestPaise > 0 && (
+                      <div className="text-[10px] text-amber-700 font-medium">
+                        +{formatRupees(balance.interestPaise)} byaaj
+                      </div>
+                    )}
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-slate-400" />
                 </div>
-                <ChevronRight className="h-4 w-4 text-slate-400" />
-              </div>
-            </Link>
-          ))
+              </Link>
+            );
+          })
         )}
       </div>
 
-      {/* Floating Add Party Button */}
+      {/* Bottom Big Add Customer Button */}
       <button
-        onClick={() => setShowAddParty(true)}
-        className="fixed bottom-20 right-4 md:right-[calc(50%-13rem)] z-30 flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-3 rounded-full shadow-lg font-semibold text-sm transition-transform active:scale-95"
+        onClick={openAddPartyModal}
+        className="fixed bottom-20 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto md:right-[calc(50%-13rem)] z-30 flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-full shadow-lg font-bold text-sm transition-transform active:scale-95"
       >
         <UserPlus className="h-4 w-4" />
-        <span>Naya Party</span>
+        <span>Add Customer</span>
       </button>
 
-      {/* Add Party Modal */}
+      {/* Add New Book Modal */}
+      {showAddBook && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-base font-bold text-slate-900">Nayi Book Banayein</h2>
+              <button
+                onClick={() => setShowAddBook(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleAddBook} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Book Name *</label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={bookName}
+                  onChange={(e) => setBookName(e.target.value)}
+                  placeholder="Jaise: Kathua Wholesale"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Shop Display Name (optional)
+                </label>
+                <input
+                  type="text"
+                  value={bookShopName}
+                  onChange={(e) => setBookShopName(e.target.value)}
+                  placeholder="Dukaan ka poora naam"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={bookUpi}
+                    onChange={(e) => setBookUpi(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+                  <input
+                    type="tel"
+                    value={bookPhone}
+                    onChange={(e) => setBookPhone(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl font-bold text-sm"
+              >
+                Create Book
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Add Party / Customer Modal */}
       {showAddParty && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-bold text-slate-900">Naya Party Add Karein</h2>
+              <h2 className="text-base font-bold text-slate-900">Add Customer / Party</h2>
               <button
                 onClick={() => setShowAddParty(false)}
                 className="p-1 text-slate-400 hover:text-slate-700"
@@ -692,7 +652,7 @@ export function DashboardClient() {
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="Jaise: Rahul Sharma"
+                  placeholder="Jaise: Ramesh Kumar"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
               </div>
@@ -842,7 +802,7 @@ export function DashboardClient() {
                             min="0"
                             value={newGraceDays}
                             onChange={(e) => setNewGraceDays(e.target.value)}
-                            placeholder="30"
+                            placeholder={String(activeBook.defaultPolicy.graceValue)}
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                           />
                         </div>
@@ -856,7 +816,7 @@ export function DashboardClient() {
                             min="0"
                             value={newRatePercent}
                             onChange={(e) => setNewRatePercent(e.target.value)}
-                            placeholder="5"
+                            placeholder={String(activeBook.defaultPolicy.ratePercent)}
                             className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
                           />
                         </div>

@@ -1,12 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { ShieldCheck, Trash2, RotateCcw } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN } from '@/lib/format';
 import { BottomNav } from '@/components/BottomNav';
 
-export default function AuditPage() {
+function AuditContent() {
+  const searchParams = useSearchParams();
   const {
     auditLogs,
     parties,
@@ -18,7 +20,9 @@ export default function AuditPage() {
     purgeTransaction,
   } = useUdhaarStore();
 
-  const [tab, setTab] = useState<'audit' | 'recycle'>('audit');
+  const [selectedTab, setSelectedTab] = useState<'audit' | 'recycle' | null>(null);
+  const queryTab = searchParams.get('tab') === 'recycle' ? 'recycle' : 'audit';
+  const tab = selectedTab ?? queryTab;
 
   const logs = auditLogs.filter((l) => l.bookId === activeBookId);
   const deletedParties = parties.filter((p) => p.bookId === activeBookId && p.isArchived);
@@ -38,7 +42,7 @@ export default function AuditPage() {
           </div>
           <div className="flex gap-1 bg-teal-800/70 p-0.5 rounded-lg text-xs">
             <button
-              onClick={() => setTab('audit')}
+              onClick={() => setSelectedTab('audit')}
               className={`px-2.5 py-1 rounded-md font-semibold ${
                 tab === 'audit' ? 'bg-white text-teal-900' : 'text-teal-100'
               }`}
@@ -46,7 +50,7 @@ export default function AuditPage() {
               Audit Log
             </button>
             <button
-              onClick={() => setTab('recycle')}
+              onClick={() => setSelectedTab('recycle')}
               className={`px-2.5 py-1 rounded-md font-semibold ${
                 tab === 'recycle' ? 'bg-white text-teal-900' : 'text-teal-100'
               }`}
@@ -121,7 +125,7 @@ export default function AuditPage() {
                       <button
                         onClick={() => purgeParty(p.id)}
                         className="p-1.5 text-slate-400 hover:text-rose-600"
-                        title="Remove from list"
+                        title="Remove permanently from app"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -164,7 +168,7 @@ export default function AuditPage() {
                         <button
                           onClick={() => purgeTransaction(tx.id)}
                           className="p-1.5 text-slate-400 hover:text-rose-600"
-                          title="Remove permanently from UI"
+                          title="Remove permanently from app"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -180,5 +184,13 @@ export default function AuditPage() {
 
       <BottomNav />
     </div>
+  );
+}
+
+export default function AuditPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-center text-sm text-slate-500">Loading...</div>}>
+      <AuditContent />
+    </Suspense>
   );
 }

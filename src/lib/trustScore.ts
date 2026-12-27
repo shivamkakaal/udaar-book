@@ -110,7 +110,13 @@ export function computeTrustScore(
   else if (overdueDays >= 1) ageingBucket = '1-15';
 
   const suggestedLimitPaise =
-    label === 'Trusted' ? 25_000_00 : label === 'Average' ? 10_000_00 : 3_000_00;
+    party.creditLimitPaise !== undefined && party.creditLimitPaise > 0
+      ? party.creditLimitPaise
+      : label === 'Trusted'
+      ? 25_000_00
+      : label === 'Average'
+      ? 10_000_00
+      : 3_000_00;
 
   return {
     score,

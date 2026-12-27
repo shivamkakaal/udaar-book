@@ -73,13 +73,15 @@ function ReportsContent() {
     return transactions
       .filter((t) => {
         if (t.bookId !== activeBookId || t.archivedFromUi) return false;
+        const party = partyMap.get(t.partyId);
+        if (!party || party.isArchived) return false;
         if (t.entryDate < dateRange.from || t.entryDate > dateRange.to) return false;
         if (partyFilter !== 'all' && t.partyId !== partyFilter) return false;
         if (txTypeFilter !== 'all' && t.direction !== txTypeFilter) return false;
         return true;
       })
       .sort((a, b) => b.entryDate.localeCompare(a.entryDate));
-  }, [transactions, activeBookId, dateRange, partyFilter, txTypeFilter]);
+  }, [transactions, activeBookId, partyMap, dateRange, partyFilter, txTypeFilter]);
 
   const filteredCashbook = useMemo(() => {
     return cashbookEntries
@@ -340,7 +342,7 @@ function ReportsContent() {
               >
                 <option value="all">All Parties</option>
                 {parties
-                  .filter((p) => p.bookId === activeBookId)
+                  .filter((p) => p.bookId === activeBookId && !p.isArchived)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}

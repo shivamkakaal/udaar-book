@@ -27,7 +27,7 @@ import {
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { useUdhaarStore } from '@/store/useUdhaarStore';
+import { useUdhaarStore, resolvePartyPolicy } from '@/store/useUdhaarStore';
 import {
   formatRupees,
   formatDateIN,
@@ -124,6 +124,8 @@ function PartyLedgerContent() {
   const [epDueDate, setEpDueDate] = useState('');
   const [epLimit, setEpLimit] = useState('');
   const [epInterest, setEpInterest] = useState(true);
+  const [epGraceDays, setEpGraceDays] = useState('');
+  const [epRatePercent, setEpRatePercent] = useState('');
   const [epLang, setEpLang] = useState<MessageLanguage>('hinglish');
   const [deletePartyConfirm, setDeletePartyConfirm] = useState(false);
 
@@ -294,10 +296,7 @@ function PartyLedgerContent() {
     );
   }
 
-  const effectivePolicy = {
-    ...book.defaultPolicy,
-    ...(party.interestOverride ?? {}),
-  };
+  const effectivePolicy = resolvePartyPolicy(book.defaultPolicy, party.interestOverride);
 
   const previewFreeTill = computeInterestFreeTill(entryDate, entryDate, effectivePolicy);
   const newAmountPaise = Math.round((Number(amountRs) || 0) * 100);
@@ -560,7 +559,9 @@ function PartyLedgerContent() {
                 setEpGstin(party.gstin ?? '');
                 setEpDueDate(party.dueDate ?? '');
                 setEpLimit(party.creditLimitPaise ? String(party.creditLimitPaise / 100) : '');
-                setEpInterest(party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled);
+                setEpInterest(effectivePolicy.interestEnabled);
+                setEpGraceDays(String(effectivePolicy.graceValue));
+                setEpRatePercent(String(effectivePolicy.ratePercent));
                 setEpLang(party.messageLanguage ?? 'hinglish');
                 setEditPartyModal(true);
               }}
@@ -693,7 +694,10 @@ function PartyLedgerContent() {
                     {trust.label} ({trust.score}/100)
                   </span>
                   <span className="text-slate-500 ml-1.5">
-                    Safe limit: {formatRupees(trust.suggestedLimitPaise)}
+                    Safe limit:{' '}
+                    {party.creditLimitPaise && party.creditLimitPaise > 0
+                      ? formatRupees(party.creditLimitPaise)
+                      : 'Set nahi'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -942,7 +946,7 @@ function PartyLedgerContent() {
         </div>
       )}
 
-      {/* Bottom Action Bar: Maine Diya / Maine Liya */}
+      {/* Bottom Action Bar: You Gave / You Got */}
       <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
         <button
           onClick={() => {
@@ -950,19 +954,20 @@ function PartyLedgerContent() {
             setLimitConfirmed(false);
             setEntryModal('gave');
           }}
-          className="py-3 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
+          className="py-3.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
         >
-          Maine Diya (₹)
+          You Gave (Diya ₹)
         </button>
         <button
           onClick={() => {
             setSendWa(autoSendMessage);
+            setPaymentMode('cash');
             setLimitConfirmed(false);
             setEntryModal('got');
           }}
-          className="py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-sm shadow-sm active:scale-[0.98]"
+          className="py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
         >
-          Maine Liya (₹)
+          You Got (Liya ₹)
         </button>
       </div>
 
@@ -1110,7 +1115,7 @@ function PartyLedgerContent() {
                 <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs space-y-1">
                   <div className="font-semibold text-slate-700">Terms Snapshot:</div>
                   <div className="text-slate-600">
-                    Interest-free till: <span className="font-semibold">{formatDateIN(previewFreeTill)}</span>
+                    Grace: <span className="font-semibold">{effectivePolicy.graceValue} {effectivePolicy.graceUnit}</span> (till {formatDateIN(previewFreeTill)})
                   </div>
                   <div className="text-slate-600">
                     Rate:{' '}
@@ -1400,10 +1405,15 @@ function PartyLedgerContent() {
                   gstin: epGstin.trim() || undefined,
                   dueDate: epDueDate || undefined,
                   creditLimitPaise: epLimit ? Math.round(Number(epLimit) * 100) : undefined,
-                  interestOverride: {
-                    ...(party.interestOverride ?? {}),
-                    interestEnabled: epInterest,
-                  },
+                  interestOverride: epInterest
+                    ? {
+                        interestEnabled: true,
+                        graceValue: Math.max(0, Number(epGraceDays) || book.defaultPolicy.graceValue),
+                        graceUnit: 'days',
+                        ratePercent: Math.max(0, Number(epRatePercent) || book.defaultPolicy.ratePercent),
+                        ratePeriod: 'monthly',
+                      }
+                    : { interestEnabled: false },
                   messageLanguage: epLang,
                 });
                 setEditPartyModal(false);
@@ -1521,15 +1531,46 @@ function PartyLedgerContent() {
                   ))}
                 </div>
               </div>
-              <label className="flex items-center justify-between text-xs font-semibold text-slate-800">
-                <span>Byaaj (Interest) Enabled</span>
-                <input
-                  type="checkbox"
-                  checked={epInterest}
-                  onChange={(e) => setEpInterest(e.target.checked)}
-                  className="h-4 w-4 accent-emerald-600"
-                />
-              </label>
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2.5">
+                <label className="flex items-center justify-between text-xs font-semibold text-slate-800">
+                  <span>Byaaj (Interest) Enabled</span>
+                  <input
+                    type="checkbox"
+                    checked={epInterest}
+                    onChange={(e) => setEpInterest(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
+                </label>
+                {epInterest && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Grace Period (Din)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={epGraceDays}
+                        onChange={(e) => setEpGraceDays(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                        Byaaj Rate (% / Mo)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={epRatePercent}
+                        onChange={(e) => setEpRatePercent(e.target.value)}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
               <button
                 type="submit"
                 className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm"
