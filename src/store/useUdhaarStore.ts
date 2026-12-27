@@ -265,6 +265,7 @@ interface UdhaarState {
     channel: MessageChannel,
     kind?: 'reminder' | 'entry' | 'share'
   ) => void;
+  confirmMessageSent: (logId: string) => void;
   setPromiseDate: (partyId: string, promiseDate: string) => void;
   addTransaction: (tx: {
     bookId: string;
@@ -724,20 +725,37 @@ export const useUdhaarStore = create<UdhaarState>()(
           : kind === 'share'
           ? 'UPI payment request'
           : 'payment reminder';
-      const action = kind === 'entry' ? 'MESSAGE_SENT' : 'REMINDER_SENT';
       const audit = {
         id: `log-${Date.now()}`,
         bookId,
         actorName: `User (${s.currentRole})`,
-        action,
+        action: 'MESSAGE_OPENED',
         entityType: 'party',
         entityId: partyId,
-        details: `Sent ${channel.toUpperCase()} ${label} to ${partyName} (${new Date().toLocaleString('en-IN')})`,
+        details: `Message khola gaya (${channel.toUpperCase()} ${label}) - ${partyName} (${new Date().toLocaleString('en-IN')})`,
         createdAt: new Date().toISOString(),
       };
-      syncToServer('LOG_REMINDER', { partyId, channel, kind }, audit);
+      syncToServer('LOG_REMINDER', { partyId, channel, kind, status: 'opened' }, audit);
       return {
         auditLogs: [audit, ...s.auditLogs],
+      };
+    }),
+
+  confirmMessageSent: (logId) =>
+    set((s) => {
+      const target = s.auditLogs.find((l) => l.id === logId);
+      if (!target || target.action !== 'MESSAGE_OPENED') return s;
+      const updatedDetails = target.details.startsWith('Message khola gaya')
+        ? target.details.replace(/^Message khola gaya/, 'Sent') + ' (Confirmed)'
+        : `Sent: ${target.details} (Confirmed)`;
+      const updated = {
+        ...target,
+        action: 'MESSAGE_SENT',
+        details: updatedDetails,
+      };
+      syncToServer('LOG_REMINDER', { partyId: target.entityId, status: 'sent' }, updated);
+      return {
+        auditLogs: s.auditLogs.map((l) => (l.id === logId ? updated : l)),
       };
     }),
 

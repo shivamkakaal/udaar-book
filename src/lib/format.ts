@@ -6,6 +6,7 @@ export type MessageChannel = 'whatsapp' | 'sms';
 export const SHOP_DISPLAY_NAME = 'Kathua Fresh';
 export const SHOP_WEBSITE_URL = 'https://premiumstorekathua.shop';
 export const MESSAGE_FOOTER = `Order ke liye: ${SHOP_WEBSITE_URL} - ${SHOP_DISPLAY_NAME}`;
+export const MESSAGE_FOOTER_EN = `Order here: ${SHOP_WEBSITE_URL} - ${SHOP_DISPLAY_NAME}`;
 
 export function formatRupees(paise: number): string {
   const isNeg = paise < 0;
@@ -50,12 +51,12 @@ export function buildEntryMessage(params: {
   if (language === 'english') {
     if (direction === 'got') {
       return isClear
-        ? `Hello ${partyName}, we have received ${amt}. Your account is now clear. Thank you! ${MESSAGE_FOOTER}`
-        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}. Thank you! ${MESSAGE_FOOTER}`;
+        ? `Hello ${partyName}, we have received ${amt}. Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`
+        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}. Thank you! ${MESSAGE_FOOTER_EN}`;
     }
     return isClear
-      ? `Your account is now clear. Thank you! ${MESSAGE_FOOTER}`
-      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}. ${MESSAGE_FOOTER}`;
+      ? `Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`
+      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}. ${MESSAGE_FOOTER_EN}`;
   }
 
   if (language === 'hindi') {
@@ -89,13 +90,13 @@ export function buildReminderMessage(params: {
   const bal = formatRupees(Math.max(0, balancePaise));
 
   if (balancePaise <= 0) {
-    if (language === 'english') return `Your account is now clear. Thank you! ${MESSAGE_FOOTER}`;
+    if (language === 'english') return `Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`;
     if (language === 'hindi') return `आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`;
     return `Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`;
   }
 
   if (language === 'english') {
-    return `Hello ${partyName}, you have a pending balance of ${bal}. Please make the payment soon. ${MESSAGE_FOOTER}`;
+    return `Hello ${partyName}, you have a pending balance of ${bal}. Please make the payment soon. ${MESSAGE_FOOTER_EN}`;
   }
   if (language === 'hindi') {
     return `नमस्ते ${partyName} जी, आपके खाते में ${bal} बाकी है। कृपया जल्द भुगतान कर दें। ${MESSAGE_FOOTER}`;

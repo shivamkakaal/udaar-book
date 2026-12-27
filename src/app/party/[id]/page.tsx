@@ -25,6 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import {
   formatRupees,
@@ -60,6 +62,7 @@ function PartyLedgerContent() {
     deleteParty,
     archiveParty,
     logReminder,
+    confirmMessageSent,
     addWaiver,
     setPromiseDate,
     setModalOpen,
@@ -187,7 +190,10 @@ function PartyLedgerContent() {
       auditLogs
         .filter(
           (l) =>
-            l.entityId === id && (l.action === 'MESSAGE_SENT' || l.action === 'REMINDER_SENT')
+            l.entityId === id &&
+            (l.action === 'MESSAGE_OPENED' ||
+              l.action === 'MESSAGE_SENT' ||
+              l.action === 'REMINDER_SENT')
         )
         .slice(0, 5),
     [auditLogs, id]
@@ -353,6 +359,53 @@ function PartyLedgerContent() {
     setRequestMoneyModal(true);
   };
 
+  const handleDownloadLedgerPdf = () => {
+    const safeName = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'party';
+    const formatRsAscii = (paise: number) => {
+      const isNeg = paise < 0;
+      const abs = Math.abs(paise) / 100;
+      const formatted = abs.toLocaleString('en-IN', {
+        minimumFractionDigits: abs % 1 === 0 ? 0 : 2,
+        maximumFractionDigits: 2,
+      });
+      return `${isNeg ? '-' : ''}Rs. ${formatted}`;
+    };
+
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+    doc.setFontSize(18);
+    doc.text(SHOP_DISPLAY_NAME, 40, 44);
+    doc.setFontSize(11);
+    doc.text(`Ledger Statement - ${party.name}`, 40, 64);
+    if (party.phone) {
+      doc.text(`Phone: ${party.phone}`, 40, 80);
+    }
+    doc.text(`Date: ${formatDateIN(todayIST())}`, 420, 44);
+    doc.setFontSize(12);
+    doc.text(`Balance: ${formatRsAscii(balance.totalDuePaise)}`, 420, 64);
+
+    autoTable(doc, {
+      startY: 100,
+      head: [['Date', 'Entry', 'Note', 'Amount', 'Balance', 'Mode', 'Status']],
+      body: runningLedgerRows.map(({ tx, balancePaise }) => [
+        formatDateIN(tx.entryDate),
+        tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
+        tx.note ?? '-',
+        formatRsAscii(tx.amountPaise),
+        formatRsAscii(balancePaise),
+        tx.paymentMode ? tx.paymentMode.toUpperCase() : '-',
+        tx.isVoid ? 'Voided' : 'Active',
+      ]),
+      styles: { fontSize: 9, cellPadding: 5 },
+      headStyles: { fillColor: [15, 118, 110] },
+    });
+
+    const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140;
+    doc.setFontSize(9);
+    doc.setTextColor(100);
+    doc.text(MESSAGE_FOOTER, 40, finalY + 24);
+    doc.save(`${safeName}-ledger-${todayIST()}.pdf`);
+  };
+
   const handleDownloadLedgerCsv = () => {
     const rows = [
       ['Shop', SHOP_DISPLAY_NAME, 'Party', party.name, 'Phone', party.phone || ''],
@@ -377,10 +430,13 @@ function PartyLedgerContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
+    a.style.display = 'none';
     const safeName = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'party';
     a.download = `${safeName}-ledger-${todayIST()}.csv`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -458,9 +514,10 @@ function PartyLedgerContent() {
               <Pencil className="h-4 w-4" />
             </button>
             <button
-              onClick={() => window.print()}
+              type="button"
+              onClick={handleDownloadLedgerPdf}
               className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
-              title="Download / Print PDF Statement"
+              title="Download PDF Statement"
             >
               <Printer className="h-4 w-4" />
             </button>
@@ -607,7 +664,7 @@ function PartyLedgerContent() {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handleDownloadLedgerPdf}
               className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Printer className="h-3 w-3" />
@@ -752,10 +809,23 @@ function PartyLedgerContent() {
           </h3>
           {partyMessageLogs.map((l) => (
             <div key={l.id} className="text-[11px] text-slate-600 flex items-center justify-between gap-2">
-              <span className="truncate">{l.details}</span>
-              <span className="text-[10px] text-slate-400 shrink-0">
-                {new Date(l.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
-              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate">{l.details}</div>
+                <div className="text-[10px] text-slate-400">
+                  {new Date(l.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
+                </div>
+              </div>
+              {l.action === 'MESSAGE_OPENED' ? (
+                <button
+                  type="button"
+                  onClick={() => confirmMessageSent(l.id)}
+                  className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold shrink-0 hover:bg-emerald-100"
+                >
+                  Confirm Sent
+                </button>
+              ) : (
+                <span className="text-[10px] font-semibold text-emerald-700 shrink-0">Sent ✓</span>
+              )}
             </div>
           ))}
         </div>
