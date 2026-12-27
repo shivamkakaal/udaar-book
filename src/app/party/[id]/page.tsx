@@ -68,7 +68,7 @@ function PartyLedgerContent() {
   const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | undefined>(undefined);
   const [isRecording, setIsRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
-  const [sendWa, setSendWa] = useState(true);
+  const [sendWa, setSendWa] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
 
   const [waiverModal, setWaiverModal] = useState(false);
@@ -237,7 +237,7 @@ function PartyLedgerContent() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-50 pb-24">
+    <div className="flex flex-col min-h-screen bg-slate-50 pb-44">
       {/* Top Bar */}
       <header className="bg-teal-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm">
         <div className="flex items-center justify-between mb-3">

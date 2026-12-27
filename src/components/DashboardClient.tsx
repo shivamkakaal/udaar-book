@@ -102,6 +102,7 @@ export function DashboardClient() {
     let totalInterest = 0;
 
     for (const { party, balance } of partySummaries) {
+      if (party.isArchived) continue;
       if (party.type === 'customer') {
         milega += balance.totalDuePaise;
       } else {
@@ -248,7 +249,7 @@ export function DashboardClient() {
       {/* Aaj Ka Collection Queue */}
       {(() => {
         const dueToday = partySummaries.filter(
-          (x) => x.party.type === 'customer' && (x.balance.isOverdue || x.party.promiseDate) && x.balance.totalDuePaise > 0
+          (x) => !x.party.isArchived && x.party.type === 'customer' && (x.balance.isOverdue || x.party.promiseDate) && x.balance.totalDuePaise > 0
         );
         if (dueToday.length === 0) return null;
         return (
@@ -331,7 +332,7 @@ export function DashboardClient() {
       </div>
 
       {/* Party List */}
-      <div className="flex-1 px-4 space-y-2.5 pb-24">
+      <div className="flex-1 px-4 space-y-2.5 pb-56">
         {filtered.length === 0 ? (
           <div className="text-center py-12 text-slate-500 text-sm bg-white rounded-xl border border-slate-200">
             Koi party nahi mili. Naya customer add karein!
