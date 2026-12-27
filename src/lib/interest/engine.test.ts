@@ -176,4 +176,51 @@ describe('Udhaar Book Interest Engine - 8 Worked Examples (PRD 6.4)', () => {
       })
     ).toBe('2027-02-10');
   });
+
+  it('allocates partial payment oldest-entry-first and charges interest only on entries past grace (500+500+600 with 500 paid)', () => {
+    const policy15d: InterestPolicySnapshot = {
+      ...basePolicy,
+      graceValue: 15,
+      graceUnit: 'days',
+      ratePercent: 5,
+    };
+    const e1: CreditEntry = {
+      id: 'c1',
+      principalPaise: 500_00,
+      entryDate: '2026-11-01',
+      dueDate: '2026-11-16',
+      interestFreeTill: '2026-11-16',
+      policy: policy15d,
+    };
+    const e2: CreditEntry = {
+      id: 'c2',
+      principalPaise: 500_00,
+      entryDate: '2026-11-20',
+      dueDate: '2026-12-05',
+      interestFreeTill: '2026-12-05',
+      policy: policy15d,
+    };
+    const e3: CreditEntry = {
+      id: 'c3',
+      principalPaise: 600_00,
+      entryDate: '2026-12-20',
+      dueDate: '2027-01-04',
+      interestFreeTill: '2027-01-04',
+      policy: policy15d,
+    };
+    // Customer pays 500 on 2026-11-10 -> clears c1 completely before c1 grace ends.
+    // As of 2027-01-04: c1=0, c2 is 30 days past grace (25 Rs interest on 500), c3 is still inside grace (0 Rs interest on 600).
+    const states = computeLedgerInterest(
+      [e1, e2, e3],
+      [{ id: 'p1', date: '2026-11-10', amountPaise: 500_00 }],
+      [],
+      '2027-01-04'
+    );
+    expect(states[0].outstandingPrincipalPaise).toBe(0);
+    expect(states[0].netInterestPaise).toBe(0);
+    expect(states[1].outstandingPrincipalPaise).toBe(500_00);
+    expect(states[1].netInterestPaise).toBe(25_00);
+    expect(states[2].outstandingPrincipalPaise).toBe(600_00);
+    expect(states[2].netInterestPaise).toBe(0);
+  });
 });

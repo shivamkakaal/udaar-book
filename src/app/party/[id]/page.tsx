@@ -41,7 +41,8 @@ import {
   MESSAGE_FOOTER,
   MessageLanguage,
 } from '@/lib/format';
-import { computeInterestFreeTill } from '@/lib/interest/engine';
+import { computeInterestFreeTill, computeLedgerInterest, addDays } from '@/lib/interest/engine';
+import { CreditEntry, EntryInterestState, PaymentEvent, WaiverEvent } from '@/lib/interest/types';
 import { computeTrustScore } from '@/lib/trustScore';
 
 function PartyLedgerContent() {
@@ -108,6 +109,7 @@ function PartyLedgerContent() {
   const [editAmountRs, setEditAmountRs] = useState('');
   const [editDate, setEditDate] = useState('');
   const [editNote, setEditNote] = useState('');
+  const [editBillPhotoUrl, setEditBillPhotoUrl] = useState<string | undefined>(undefined);
 
   const [voidingTxId, setVoidingTxId] = useState<string | null>(null);
   const [voidReasonInput, setVoidReasonInput] = useState('');
@@ -116,6 +118,9 @@ function PartyLedgerContent() {
   const [editPartyModal, setEditPartyModal] = useState(false);
   const [epName, setEpName] = useState('');
   const [epPhone, setEpPhone] = useState('');
+  const [epAddress, setEpAddress] = useState('');
+  const [epGstin, setEpGstin] = useState('');
+  const [epDueDate, setEpDueDate] = useState('');
   const [epLimit, setEpLimit] = useState('');
   const [epInterest, setEpInterest] = useState(true);
   const [epLang, setEpLang] = useState<MessageLanguage>('hinglish');
@@ -185,6 +190,52 @@ function PartyLedgerContent() {
     });
   }, [partyTxs, party?.type]);
 
+  const runningBalanceMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of runningLedgerRows) {
+      map.set(r.tx.id, r.balancePaise);
+    }
+    return map;
+  }, [runningLedgerRows]);
+
+  const entryInterestMap = useMemo(() => {
+    const map = new Map<string, EntryInterestState>();
+    if (!party) return map;
+    const activeTxs = partyTxs.filter((t) => !t.isVoid && !t.archivedFromUi);
+    const creditDir = party.type === 'supplier' ? 'got' : 'gave';
+    const paymentDir = party.type === 'supplier' ? 'gave' : 'got';
+
+    const creditEntries: CreditEntry[] = activeTxs
+      .filter((t) => t.direction === creditDir)
+      .map((t) => ({
+        id: t.id,
+        principalPaise: t.amountPaise,
+        entryDate: t.entryDate,
+        dueDate: t.dueDate,
+        interestFreeTill: t.interestFreeTill,
+        policy: t.policySnapshot,
+      }));
+    const paymentEvents: PaymentEvent[] = activeTxs
+      .filter((t) => t.direction === paymentDir)
+      .map((t) => ({ id: t.id, date: t.entryDate, amountPaise: t.amountPaise }));
+    const waiverEvents: WaiverEvent[] = adjustments
+      .filter((a) => a.partyId === party.id)
+      .map((a) => ({
+        id: a.id,
+        date: a.date,
+        entryId: a.transactionId,
+        amountPaise: a.amountPaise,
+        type: a.type,
+        reason: a.reason,
+      }));
+
+    const states = computeLedgerInterest(creditEntries, paymentEvents, waiverEvents, todayIST());
+    for (const st of states) {
+      map.set(st.entryId, st);
+    }
+    return map;
+  }, [party, partyTxs, adjustments]);
+
   const partyMessageLogs = useMemo(
     () =>
       auditLogs
@@ -214,10 +265,7 @@ function PartyLedgerContent() {
   );
 
   useEffect(() => {
-    if (!requestMoneyModal || !upiDeepLink) {
-      setQrDataUrl('');
-      return;
-    }
+    if (!requestMoneyModal || !upiDeepLink) return;
     let active = true;
     QRCode.toDataURL(upiDeepLink, { width: 280, margin: 2 })
       .then((url) => {
@@ -258,11 +306,6 @@ function PartyLedgerContent() {
     party.creditLimitPaise !== undefined &&
     party.creditLimitPaise > 0 &&
     balance.totalDuePaise + newAmountPaise > party.creditLimitPaise;
-
-  const customerViewUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/c/${party.publicToken}`
-      : `/c/${party.publicToken}`;
 
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
@@ -480,22 +523,30 @@ function PartyLedgerContent() {
       </div>
 
       {/* Top Bar */}
-      <header className="bg-teal-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm print:hidden">
+      <header className={`text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm print:hidden ${balance.isOverdue ? 'bg-rose-700' : 'bg-teal-700'}`}>
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2.5">
-            <Link href="/" className="p-1.5 -ml-1.5 rounded-lg hover:bg-teal-600">
+            <Link href="/" className="p-1.5 -ml-1.5 rounded-lg hover:bg-black/15">
               <ArrowLeft className="h-5 w-5" />
             </Link>
             <div>
               <h1 className="font-bold text-base leading-tight">{party.name}</h1>
-              <p className="text-xs text-teal-100">
-                {party.phone}
+              <p className="text-xs text-white/85">
+                {party.phone || 'No phone'}
+                {party.dueDate && balance.totalDuePaise > 0 && (
+                  <span className="ml-1.5">• Due: {formatDateIN(party.dueDate)}</span>
+                )}
                 {syncStatus === 'offline' && (
                   <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-400/90 text-slate-900 text-[10px] font-bold">
                     Offline{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}
                   </span>
                 )}
               </p>
+              {(party.address || party.gstin) && (
+                <p className="text-[10px] text-white/75">
+                  {[party.address, party.gstin ? `GSTIN: ${party.gstin}` : ''].filter(Boolean).join(' • ')}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -503,12 +554,15 @@ function PartyLedgerContent() {
               onClick={() => {
                 setEpName(party.name);
                 setEpPhone(party.phone);
+                setEpAddress(party.address ?? '');
+                setEpGstin(party.gstin ?? '');
+                setEpDueDate(party.dueDate ?? '');
                 setEpLimit(party.creditLimitPaise ? String(party.creditLimitPaise / 100) : '');
                 setEpInterest(party.interestOverride?.interestEnabled ?? book.defaultPolicy.interestEnabled);
                 setEpLang(party.messageLanguage ?? 'hinglish');
                 setEditPartyModal(true);
               }}
-              className="p-2 bg-teal-800/70 rounded-lg hover:bg-teal-800"
+              className="p-2 bg-black/20 rounded-lg hover:bg-black/30"
               title="Edit Party"
             >
               <Pencil className="h-4 w-4" />
@@ -729,14 +783,32 @@ function PartyLedgerContent() {
                 {tx.voiceNoteUrl && (
                   <audio controls src={tx.voiceNoteUrl} className="mt-1.5 h-8 w-48" />
                 )}
-                {tx.direction === 'gave' && !tx.isVoid && (
-                  <p className="text-[11px] text-slate-500 mt-1">
-                    Interest-free till: {formatDateIN(tx.interestFreeTill)} •{' '}
-                    {tx.policySnapshot.interestEnabled
-                      ? `${tx.policySnapshot.ratePercent}%/${tx.policySnapshot.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
-                      : '0%'}
-                  </p>
-                )}
+                {tx.direction === 'gave' && !tx.isVoid && (() => {
+                  const st = entryInterestMap.get(tx.id);
+                  return (
+                    <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
+                      <p>
+                        Grace till: {formatDateIN(tx.interestFreeTill)} •{' '}
+                        {tx.policySnapshot.interestEnabled
+                          ? `${tx.policySnapshot.ratePercent}%/${tx.policySnapshot.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
+                          : '0%'}
+                      </p>
+                      {st && (
+                        <p className="font-medium text-slate-700">
+                          {st.outstandingPrincipalPaise === 0 && st.netInterestPaise === 0 ? (
+                            <span className="text-emerald-700">Settled / Clear ✓</span>
+                          ) : (
+                            <>
+                              Principal: <span className="font-semibold">{formatRupees(st.outstandingPrincipalPaise)}</span>
+                              {' • '}
+                              Interest: <span className={st.netInterestPaise > 0 ? 'font-semibold text-amber-700' : ''}>{formatRupees(st.netInterestPaise)}</span>
+                            </>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
                 {tx.isVoid && tx.voidReason && (
                   <p className="text-[11px] text-rose-600 mt-1">Void reason: {tx.voidReason}</p>
                 )}
@@ -754,6 +826,11 @@ function PartyLedgerContent() {
                 >
                   {formatRupees(tx.amountPaise)}
                 </div>
+                {!tx.isVoid && (
+                  <div className="text-[10px] text-slate-500 font-medium">
+                    Bal: {formatRupees(runningBalanceMap.get(tx.id) ?? 0)}
+                  </div>
+                )}
                 {!tx.isVoid ? (
                   <div className="mt-1 flex items-center justify-end gap-1">
                     <button
@@ -762,6 +839,7 @@ function PartyLedgerContent() {
                         setEditAmountRs(String(tx.amountPaise / 100));
                         setEditDate(tx.entryDate);
                         setEditNote(tx.note ?? '');
+                        setEditBillPhotoUrl(tx.billPhotoUrl);
                       }}
                       className="text-slate-400 hover:text-teal-700 p-1"
                       title="Edit entry"
@@ -1114,6 +1192,7 @@ function PartyLedgerContent() {
                   amountPaise: paise,
                   entryDate: editDate,
                   note: editNote.trim() || undefined,
+                  billPhotoUrl: editBillPhotoUrl,
                 });
                 setEditingTxId(null);
               }}
@@ -1154,6 +1233,25 @@ function PartyLedgerContent() {
                   onChange={(e) => setEditNote(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
+              </div>
+              <div>
+                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Camera className="h-4 w-4 text-teal-700" />
+                  <span>{editBillPhotoUrl ? 'Bill Photo Badlein' : 'Bill Photo Attach Karein'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => setEditBillPhotoUrl(reader.result as string);
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
               </div>
               <button
                 type="submit"
@@ -1237,7 +1335,7 @@ function PartyLedgerContent() {
       {/* Edit / Delete Party Modal */}
       {editPartyModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-bold text-slate-900">Party Edit Karein</h2>
               <button onClick={() => setEditPartyModal(false)} className="p-1 text-slate-400">
@@ -1252,6 +1350,9 @@ function PartyLedgerContent() {
                 editParty(party.id, {
                   name: epName.trim(),
                   phone: cleanPhone,
+                  address: epAddress.trim() || undefined,
+                  gstin: epGstin.trim() || undefined,
+                  dueDate: epDueDate || undefined,
                   creditLimitPaise: epLimit ? Math.round(Number(epLimit) * 100) : undefined,
                   interestOverride: {
                     ...(party.interestOverride ?? {}),
@@ -1283,6 +1384,65 @@ function PartyLedgerContent() {
                   value={epPhone}
                   onChange={(e) => setEpPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Address</label>
+                  <input
+                    type="text"
+                    value={epAddress}
+                    onChange={(e) => setEpAddress(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">GSTIN</label>
+                  <input
+                    type="text"
+                    value={epGstin}
+                    onChange={(e) => setEpGstin(e.target.value.toUpperCase())}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700">Set Due Date</label>
+                  {epDueDate && (
+                    <button
+                      type="button"
+                      onClick={() => setEpDueDate('')}
+                      className="text-[11px] text-rose-600 font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[7, 14, 30].map((d) => {
+                    const target = addDays(todayIST(), d);
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setEpDueDate(target)}
+                        className={`py-1 rounded-lg text-xs font-semibold border ${
+                          epDueDate === target
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {d} din
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="date"
+                  value={epDueDate}
+                  onChange={(e) => setEpDueDate(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
                 />
               </div>
               <div>

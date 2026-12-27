@@ -4,7 +4,6 @@ import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  BookOpen,
   Search,
   Plus,
   AlertTriangle,
@@ -16,10 +15,13 @@ import {
   MessageCircle,
   Wifi,
   WifiOff,
+  RefreshCw,
+  ArrowUpDown,
   X,
 } from 'lucide-react';
-import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage } from '@/lib/format';
+import { useUdhaarStore, PartySortBy } from '@/store/useUdhaarStore';
+import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST } from '@/lib/format';
+import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
 import { InstallPromptBanner } from './InstallPromptBanner';
@@ -36,9 +38,14 @@ export function DashboardClient() {
     getPartyBalance,
     addParty,
     hydrateFromServer,
+    syncNow,
     syncStatus,
+    syncError,
+    syncJustCompleted,
     lastSyncAt,
     pendingSyncCount,
+    partySortBy,
+    setPartySortBy,
     setModalOpen,
     logReminder,
   } = useUdhaarStore();
@@ -51,7 +58,7 @@ export function DashboardClient() {
     }
     hydrateFromServer();
     const onOnline = () => {
-      useUdhaarStore.setState({ syncStatus: 'connected' });
+      useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer();
     };
     const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
@@ -64,7 +71,7 @@ export function DashboardClient() {
   }, [hydrateFromServer]);
 
   const [search, setSearch] = useState('');
-  const [tab, setTab] = useState<'all' | 'customer' | 'supplier' | 'overdue' | 'archived'>('all');
+  const [tab, setTab] = useState<'all' | 'you_get' | 'you_give' | 'settled' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
 
   useEffect(() => {
@@ -78,6 +85,11 @@ export function DashboardClient() {
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newType, setNewType] = useState<'customer' | 'supplier'>('customer');
+  const [newOpeningRs, setNewOpeningRs] = useState('');
+  const [newOpeningDir, setNewOpeningDir] = useState<'gave' | 'got'>('gave');
+  const [newAddress, setNewAddress] = useState('');
+  const [newGstin, setNewGstin] = useState('');
+  const [newDueDate, setNewDueDate] = useState('');
   const [newLimit, setNewLimit] = useState('');
   const [newInterestEnabled, setNewInterestEnabled] = useState(false);
   const [newGraceDays, setNewGraceDays] = useState(String(activeBook.defaultPolicy.graceValue));
@@ -91,7 +103,13 @@ export function DashboardClient() {
     return bookParties.map((p) => {
       const balance = getPartyBalance(p.id);
       const trust = computeTrustScore(p, transactions, balance);
-      return { party: p, balance, trust };
+      const partyTxs = transactions.filter((t) => t.partyId === p.id && !t.isVoid && !t.archivedFromUi);
+      const latestTxDate = partyTxs.reduce(
+        (max, t) => (t.entryDate > max ? t.entryDate : max),
+        ''
+      );
+      const latestActivity = latestTxDate || p.createdAt?.slice(0, 10) || '1970-01-01';
+      return { party: p, balance, trust, latestActivity };
     });
   }, [bookParties, getPartyBalance, transactions, adjustments]);
 
@@ -115,11 +133,12 @@ export function DashboardClient() {
   }, [partySummaries]);
 
   const filtered = useMemo(() => {
-    return partySummaries.filter(({ party, balance }) => {
+    const list = partySummaries.filter(({ party, balance }) => {
       if (tab === 'archived') return Boolean(party.isArchived);
       if (party.isArchived) return false;
-      if (tab === 'customer' && party.type !== 'customer') return false;
-      if (tab === 'supplier' && party.type !== 'supplier') return false;
+      if (tab === 'you_get' && !(party.type === 'customer' && balance.totalDuePaise > 0)) return false;
+      if (tab === 'you_give' && !(party.type === 'supplier' && balance.totalDuePaise > 0)) return false;
+      if (tab === 'settled' && balance.totalDuePaise > 0) return false;
       if (tab === 'overdue' && !balance.isOverdue) return false;
       if (search.trim()) {
         const q = search.toLowerCase();
@@ -130,17 +149,31 @@ export function DashboardClient() {
       }
       return true;
     });
-  }, [partySummaries, tab, search]);
+
+    return [...list].sort((a, b) => {
+      if (partySortBy === 'highest') return b.balance.totalDuePaise - a.balance.totalDuePaise;
+      if (partySortBy === 'least') return a.balance.totalDuePaise - b.balance.totalDuePaise;
+      if (partySortBy === 'name') return a.party.name.localeCompare(b.party.name);
+      if (partySortBy === 'oldest') return a.latestActivity.localeCompare(b.latestActivity);
+      return b.latestActivity.localeCompare(a.latestActivity);
+    });
+  }, [partySummaries, tab, search, partySortBy]);
 
   const handleAddParty = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPhone = newPhone.replace(/\D/g, '');
     if (!newName.trim() || cleanPhone.length !== 10) return;
+    const openingPaise = newOpeningRs ? Math.round((Number(newOpeningRs) || 0) * 100) : 0;
     const newId = addParty({
       bookId: activeBook.id,
       type: newType,
       name: newName.trim(),
       phone: newPhone.trim(),
+      address: newAddress.trim() || undefined,
+      gstin: newGstin.trim() || undefined,
+      dueDate: newDueDate || undefined,
+      openingBalancePaise: openingPaise > 0 ? openingPaise : undefined,
+      openingDirection: newOpeningDir,
       creditLimitPaise: newLimit ? Math.round(Number(newLimit) * 100) : undefined,
       interestOverride:
         newType === 'customer'
@@ -156,6 +189,11 @@ export function DashboardClient() {
     });
     setNewName('');
     setNewPhone('');
+    setNewOpeningRs('');
+    setNewOpeningDir('gave');
+    setNewAddress('');
+    setNewGstin('');
+    setNewDueDate('');
     setNewLimit('');
     setNewInterestEnabled(false);
     setNewGraceDays(String(activeBook.defaultPolicy.graceValue));
@@ -195,22 +233,55 @@ export function DashboardClient() {
           <div className="flex items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                syncStatus !== 'offline'
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                syncStatus === 'offline' || pendingSyncCount > 0
+                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                  : syncStatus === 'error'
+                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                  : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
               }`}
             >
-              {syncStatus !== 'offline' ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
-              {syncStatus !== 'offline' ? (
-                lastSyncAt ? `Synced ${lastSyncAt}` : 'Online'
-              ) : pendingSyncCount > 0 ? (
-                `Offline (${pendingSyncCount})`
+              {syncStatus === 'offline' ? (
+                <WifiOff className="h-2.5 w-2.5" />
               ) : (
-                'Offline'
+                <Wifi className="h-2.5 w-2.5" />
               )}
+              {syncStatus === 'offline'
+                ? pendingSyncCount > 0
+                  ? `Offline · ${pendingSyncCount} pending sync`
+                  : 'Offline'
+                : syncStatus === 'syncing'
+                ? 'Syncing...'
+                : pendingSyncCount > 0
+                ? `${pendingSyncCount} pending sync`
+                : syncJustCompleted
+                ? 'Sab sync ho gaya ✓'
+                : lastSyncAt
+                ? `Synced ${lastSyncAt}`
+                : 'Online'}
             </span>
+            <button
+              type="button"
+              onClick={() => syncNow()}
+              disabled={syncStatus === 'syncing'}
+              title="Sync Now"
+              className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+            </button>
           </div>
         </div>
+        {syncError && (
+          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-center justify-between gap-2">
+            <span className="truncate">Sync fail: {syncError}</span>
+            <button
+              type="button"
+              onClick={() => syncNow()}
+              className="px-2 py-0.5 bg-rose-600 text-white rounded font-semibold shrink-0"
+            >
+              Sync Now
+            </button>
+          </div>
+        )}
 
         {/* Summary Cards */}
         <div className="grid grid-cols-2 gap-3">
@@ -297,25 +368,43 @@ export function DashboardClient() {
         );
       })()}
 
-      {/* Search & Filter */}
+      {/* Search, Sort & Filter */}
       <div className="px-4 pt-3 pb-2 space-y-2.5">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Naam ya phone number search karein..."
-            className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
-          />
+        <div className="flex gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Naam ya phone number search karein..."
+              className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+          <div className="relative flex items-center bg-white border border-slate-200 rounded-xl px-2">
+            <ArrowUpDown className="h-3.5 w-3.5 text-slate-500 mr-1 shrink-0" />
+            <select
+              value={partySortBy}
+              onChange={(e) => setPartySortBy(e.target.value as PartySortBy)}
+              aria-label="Sort parties"
+              className="bg-transparent text-xs font-semibold text-slate-700 py-2 focus:outline-none"
+            >
+              <option value="recent">Recent</option>
+              <option value="highest">Highest ₹</option>
+              <option value="least">Least ₹</option>
+              <option value="name">By Name</option>
+              <option value="oldest">Oldest</option>
+            </select>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-1.5 pb-1">
           {(
             [
-              { id: 'all', label: 'Sabhi' },
-              { id: 'customer', label: 'Customers' },
-              { id: 'supplier', label: 'Suppliers' },
+              { id: 'all', label: 'All' },
+              { id: 'you_get', label: "You'll Get" },
+              { id: 'you_give', label: "You'll Give" },
+              { id: 'settled', label: 'Settled' },
               { id: 'overdue', label: `Overdue (${totals.overdueCount})` },
               { id: 'archived', label: 'Archived' },
             ] as const
@@ -346,11 +435,19 @@ export function DashboardClient() {
             <Link
               key={party.id}
               href={`/party/${party.id}`}
-              className="flex items-center justify-between bg-white p-3.5 rounded-xl border border-slate-200 hover:border-teal-300 transition-colors"
+              className={`flex items-center justify-between p-3.5 rounded-xl border transition-colors ${
+                balance.isOverdue
+                  ? 'bg-rose-50/50 border-rose-300 hover:border-rose-400'
+                  : 'bg-white border-slate-200 hover:border-teal-300'
+              }`}
             >
               <div className="min-w-0 flex-1 pr-3">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="font-semibold text-slate-900 truncate">
+                  <span
+                    className={`font-semibold truncate ${
+                      balance.isOverdue ? 'text-rose-700' : 'text-slate-900'
+                    }`}
+                  >
                     {party.name}
                   </span>
                   {party.type === 'customer' && (
@@ -428,7 +525,7 @@ export function DashboardClient() {
       {/* Add Party Modal */}
       {showAddParty && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-bold text-slate-900">Naya Party Add Karein</h2>
               <button
@@ -484,6 +581,98 @@ export function DashboardClient() {
                   placeholder="10-digit mobile"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
+              </div>
+
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Opening Balance (optional)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={newOpeningRs}
+                    onChange={(e) => setNewOpeningRs(e.target.value)}
+                    placeholder="Amount ₹"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm bg-white"
+                  />
+                  <select
+                    value={newOpeningDir}
+                    onChange={(e) => setNewOpeningDir(e.target.value as 'gave' | 'got')}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+                  >
+                    <option value="gave">You Gave (Lena hai)</option>
+                    <option value="got">You Got (Dena hai)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-700">Set Due Date (optional)</label>
+                  {newDueDate && (
+                    <button
+                      type="button"
+                      onClick={() => setNewDueDate('')}
+                      className="text-[11px] text-rose-600 font-semibold"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[7, 14, 30].map((d) => {
+                    const target = addDays(todayIST(), d);
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setNewDueDate(target)}
+                        className={`py-1.5 rounded-lg text-xs font-semibold border ${
+                          newDueDate === target
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {d} din
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="date"
+                  value={newDueDate}
+                  onChange={(e) => setNewDueDate(e.target.value)}
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Address (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newAddress}
+                    onChange={(e) => setNewAddress(e.target.value)}
+                    placeholder="Address"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    GSTIN (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newGstin}
+                    onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
+                    placeholder="01ABCDE1234F1Z5"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
               </div>
               {newType === 'customer' && (
                 <>

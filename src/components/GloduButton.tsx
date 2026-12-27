@@ -9,8 +9,11 @@ export function GloduButton() {
 
   if (pathname?.startsWith('/c/') || pathname === '/settings' || isModalOpen) return null;
 
-  const isPartyPage = pathname?.startsWith('/party/');
-  const bottomClass = isPartyPage ? 'bottom-20' : 'bottom-36';
+  const bottomClass = pathname?.startsWith('/party/')
+    ? 'bottom-20'
+    : pathname === '/cashbook'
+    ? 'bottom-32'
+    : 'bottom-36';
 
   return (
     <a

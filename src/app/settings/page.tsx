@@ -19,7 +19,9 @@ export default function SettingsPage() {
     autoSendMessage,
     messageChannel,
     setMessageSettings,
+    bulkImportParties,
   } = useUdhaarStore();
+  const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const book = books.find((b) => b.id === activeBookId) ?? books[0];
 
   const [interestEnabled, setInterestEnabled] = useState(book.defaultPolicy.interestEnabled);
@@ -257,6 +259,83 @@ export default function SettingsPage() {
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Bulk Upload Customers (Excel / CSV)
+          </h2>
+          <p className="text-[11px] text-slate-500">
+            Template download karke Excel mein bharein (Name, Phone, Type, OpeningBalance, Direction, Address, GSTIN), phir CSV upload karein.
+          </p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const csv =
+                  'Name,Phone,Type,OpeningBalance,Direction,Address,GSTIN\n' +
+                  'Ramesh Kumar,9876543210,customer,1500,gave,Kathua,\n' +
+                  'Mahajan Traders,9811122233,supplier,5000,got,Jammu,01ABCDE1234F1Z5\n';
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.style.display = 'none';
+                a.download = 'udhaar-bulk-template.csv';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+              className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Template CSV
+            </button>
+            <label className="flex items-center justify-center gap-1.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold cursor-pointer">
+              <Upload className="h-3.5 w-3.5" />
+              Upload CSV
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const text = String(reader.result || '');
+                    const lines = text.split(/\r?\n/).filter((l) => l.trim());
+                    if (lines.length < 2) {
+                      setBulkStatus('CSV khali hai ya sirf header hai.');
+                      return;
+                    }
+                    const rows = lines.slice(1).map((line) => {
+                      const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+                      const [name = '', phone = '', rawType = 'customer', rawBal = '0', rawDir = 'gave', address = '', gstin = ''] = cols;
+                      const balNum = Number(rawBal) || 0;
+                      return {
+                        name,
+                        phone,
+                        type: (rawType.toLowerCase() === 'supplier' ? 'supplier' : 'customer') as 'customer' | 'supplier',
+                        openingBalancePaise: balNum > 0 ? Math.round(balNum * 100) : 0,
+                        openingDirection: (rawDir.toLowerCase() === 'got' ? 'got' : 'gave') as 'gave' | 'got',
+                        address,
+                        gstin,
+                      };
+                    });
+                    const count = bulkImportParties(rows);
+                    setBulkStatus(`${count} customers add ho gaye!`);
+                  };
+                  reader.readAsText(file);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+          {bulkStatus && (
+            <p className="text-xs font-semibold text-emerald-700">{bulkStatus}</p>
+          )}
+        </div>
+
+        <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
             Backup & Account
           </h2>
           <div className="grid grid-cols-2 gap-2">
@@ -268,9 +347,12 @@ export default function SettingsPage() {
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
                 a.href = url;
+                a.style.display = 'none';
                 a.download = `udhaar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                document.body.appendChild(a);
                 a.click();
-                URL.revokeObjectURL(url);
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
               }}
               className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold"
             >

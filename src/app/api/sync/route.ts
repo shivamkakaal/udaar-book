@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(val: unknown): val is string {
+  return typeof val === 'string' && UUID_REGEX.test(val);
+}
 
 function getAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -10,27 +16,56 @@ function getAdminClient() {
   return createClient(url, key);
 }
 
+async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<string> {
+  if (isUuid(rawBookId)) {
+    const { data } = await sb.from('books').select('id').eq('id', rawBookId).maybeSingle();
+    if (data?.id) return data.id;
+  }
+  const { data: existingBooks, error } = await sb
+    .from('books')
+    .select('id')
+    .order('created_at', { ascending: true })
+    .limit(1);
+  if (error) throw error;
+  if (existingBooks && existingBooks.length > 0) {
+    return existingBooks[0].id;
+  }
+  const { data: inserted, error: seedErr } = await sb
+    .from('books')
+    .insert({
+      name: 'Kathua Fresh',
+      shop_name: 'Kathua Fresh',
+      upi_id: 'shivam@upi',
+      phone: '9876543210',
+    })
+    .select('id')
+    .single();
+  if (seedErr) throw seedErr;
+  return inserted.id;
+}
+
 export async function GET() {
   try {
     const sb = getAdminClient();
     const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
-      sb.from('parties').select('*').eq('is_archived', false).order('created_at', { ascending: true }),
+      sb.from('parties').select('*').order('created_at', { ascending: true }),
       sb.from('transactions').select('*').order('created_at', { ascending: false }),
       sb.from('adjustments').select('*').order('created_at', { ascending: false }),
-      sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(100),
+      sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(150),
     ]);
 
     if (booksRes.error) throw booksRes.error;
+    if (partiesRes.error) throw partiesRes.error;
+    if (txRes.error) throw txRes.error;
 
-    // Seed default book on first run if empty
     let books = booksRes.data ?? [];
     if (books.length === 0) {
       const { data: inserted, error: seedErr } = await sb
         .from('books')
         .insert({
-          name: 'Premium General Store',
-          shop_name: 'Premium General Store, Kathua',
+          name: 'Kathua Fresh',
+          shop_name: 'Kathua Fresh',
           upi_id: 'shivam@upi',
           phone: '9876543210',
         })
@@ -42,9 +77,7 @@ export async function GET() {
     return NextResponse.json({
       books,
       parties: partiesRes.data ?? [],
-      transactions: (txRes.data ?? []).filter(
-        (t: { void_reason?: string | null }) => t.void_reason !== 'ARCHIVED_FROM_UI'
-      ),
+      transactions: txRes.data ?? [],
       adjustments: adjRes.data ?? [],
       auditLogs: auditRes.data ?? [],
     });
@@ -54,98 +87,150 @@ export async function GET() {
   }
 }
 
+function buildPartyTags(payload: {
+  gstin?: string;
+  dueDate?: string;
+  messageLanguage?: string;
+}): string[] {
+  const tags: string[] = [];
+  if (payload.gstin) tags.push(`gstin:${payload.gstin}`);
+  if (payload.dueDate) tags.push(`due:${payload.dueDate}`);
+  if (payload.messageLanguage) tags.push(`lang:${payload.messageLanguage}`);
+  return tags;
+}
+
 export async function POST(req: Request) {
   try {
     const sb = getAdminClient();
     const body = await req.json();
     const { type, payload } = body;
 
+    const bookId = await resolveBookId(sb, payload?.bookId);
+
     if (type === 'ADD_PARTY') {
-      const { error } = await sb.from('parties').insert({
-        id: payload.id,
-        book_id: payload.bookId,
-        type: payload.type,
-        name: payload.name,
-        phone: payload.phone,
-        address: payload.address ?? null,
-        credit_limit_paise: payload.creditLimitPaise ?? null,
-        interest_override: payload.interestOverride ?? null,
-        reminder_opt_out: payload.reminderOptOut ?? false,
-      });
+      const partyId = isUuid(payload.id) ? payload.id : undefined;
+      const tags = buildPartyTags(payload);
+      const { error } = await sb.from('parties').upsert(
+        {
+          ...(partyId ? { id: partyId } : {}),
+          book_id: bookId,
+          type: payload.type,
+          name: payload.name,
+          phone: payload.phone || null,
+          address: payload.address ?? null,
+          notes: payload.notes ?? null,
+          tags,
+          credit_limit_paise: payload.creditLimitPaise ?? null,
+          interest_override: payload.interestOverride ?? null,
+          reminder_opt_out: payload.reminderOptOut ?? false,
+          is_archived: Boolean(payload.isArchived),
+        },
+        { onConflict: 'id' }
+      );
       if (error) throw error;
     } else if (type === 'EDIT_PARTY') {
+      if (!isUuid(payload.partyId)) {
+        return NextResponse.json({ error: 'Invalid party UUID' }, { status: 400 });
+      }
+      const tags = buildPartyTags(payload);
       const { error } = await sb
         .from('parties')
         .update({
           name: payload.name,
-          phone: payload.phone,
+          phone: payload.phone || null,
+          address: payload.address ?? null,
+          tags,
           credit_limit_paise: payload.creditLimitPaise ?? null,
           interest_override: payload.interestOverride ?? null,
         })
         .eq('id', payload.partyId);
       if (error) throw error;
-    } else if (type === 'DELETE_PARTY') {
-      const { error } = await sb
-        .from('parties')
-        .update({ is_archived: true })
-        .eq('id', payload.partyId);
-      if (error) throw error;
+    } else if (type === 'DELETE_PARTY' || type === 'ARCHIVE_PARTY') {
+      if (isUuid(payload.partyId)) {
+        const archived = type === 'DELETE_PARTY' ? true : Boolean(payload.archived);
+        const { error } = await sb
+          .from('parties')
+          .update({ is_archived: archived })
+          .eq('id', payload.partyId);
+        if (error) throw error;
+      }
     } else if (type === 'ADD_TRANSACTION') {
-      const { error } = await sb.from('transactions').insert({
-        id: payload.id,
-        book_id: payload.bookId,
-        party_id: payload.partyId,
-        direction: payload.direction,
-        amount_paise: payload.amountPaise,
-        entry_date: payload.entryDate,
-        due_date: payload.dueDate,
-        interest_free_till: payload.interestFreeTill,
-        policy_snapshot: payload.policySnapshot,
-        note: payload.note ?? null,
-        bill_photo_path: payload.billPhotoUrl ?? null,
-        is_void: false,
-      });
-      if (error) throw error;
-    } else if (type === 'VOID_TRANSACTION') {
-      const { error } = await sb
-        .from('transactions')
-        .update({ is_void: true, void_reason: payload.reason })
-        .eq('id', payload.txId);
-      if (error) throw error;
-    } else if (type === 'RESTORE_TRANSACTION') {
-      const { error } = await sb
-        .from('transactions')
-        .update({ is_void: false, void_reason: null })
-        .eq('id', payload.txId);
-      if (error) throw error;
-    } else if (type === 'PERMANENT_DELETE_TRANSACTION') {
-      // Keep in Supabase as backup, hide from main UI
-      const { error } = await sb
-        .from('transactions')
-        .update({ is_void: true, void_reason: 'ARCHIVED_FROM_UI' })
-        .eq('id', payload.txId);
-      if (error) throw error;
-    } else if (type === 'EDIT_TRANSACTION') {
-      const { error } = await sb
-        .from('transactions')
-        .update({
+      const txId = isUuid(payload.id) ? payload.id : undefined;
+      const snapshotWithMode = {
+        ...(payload.policySnapshot ?? {}),
+        ...(payload.paymentMode ? { _paymentMode: payload.paymentMode } : {}),
+      };
+      const { error } = await sb.from('transactions').upsert(
+        {
+          ...(txId ? { id: txId } : {}),
+          book_id: bookId,
+          party_id: payload.partyId,
+          direction: payload.direction,
           amount_paise: payload.amountPaise,
           entry_date: payload.entryDate,
+          due_date: payload.dueDate ?? payload.entryDate,
+          interest_free_till: payload.interestFreeTill ?? payload.entryDate,
+          policy_snapshot: snapshotWithMode,
           note: payload.note ?? null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', payload.txId);
+          bill_photo_path: payload.billPhotoUrl ?? null,
+          is_opening_balance: Boolean(payload.isOpeningBalance),
+          is_void: Boolean(payload.isVoid),
+        },
+        { onConflict: 'id' }
+      );
       if (error) throw error;
+    } else if (type === 'VOID_TRANSACTION') {
+      if (isUuid(payload.txId)) {
+        const { error } = await sb
+          .from('transactions')
+          .update({ is_void: true, void_reason: payload.reason })
+          .eq('id', payload.txId);
+        if (error) throw error;
+      }
+    } else if (type === 'RESTORE_TRANSACTION') {
+      if (isUuid(payload.txId)) {
+        const { error } = await sb
+          .from('transactions')
+          .update({ is_void: false, void_reason: null })
+          .eq('id', payload.txId);
+        if (error) throw error;
+      }
+    } else if (type === 'PERMANENT_DELETE_TRANSACTION') {
+      if (isUuid(payload.txId)) {
+        const { error } = await sb
+          .from('transactions')
+          .update({ is_void: true, void_reason: 'ARCHIVED_FROM_UI' })
+          .eq('id', payload.txId);
+        if (error) throw error;
+      }
+    } else if (type === 'EDIT_TRANSACTION') {
+      if (isUuid(payload.txId)) {
+        const { error } = await sb
+          .from('transactions')
+          .update({
+            amount_paise: payload.amountPaise,
+            entry_date: payload.entryDate,
+            note: payload.note ?? null,
+            ...(payload.billPhotoUrl !== undefined ? { bill_photo_path: payload.billPhotoUrl ?? null } : {}),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', payload.txId);
+        if (error) throw error;
+      }
     } else if (type === 'ADD_WAIVER') {
-      const { error } = await sb.from('adjustments').insert({
-        id: payload.id,
-        book_id: payload.bookId,
-        party_id: payload.partyId,
-        transaction_id: payload.transactionId,
-        type: payload.type,
-        amount_paise: payload.amountPaise,
-        reason: payload.reason,
-      });
+      const adjId = isUuid(payload.id) ? payload.id : undefined;
+      const { error } = await sb.from('adjustments').upsert(
+        {
+          ...(adjId ? { id: adjId } : {}),
+          book_id: bookId,
+          party_id: payload.partyId,
+          transaction_id: isUuid(payload.transactionId) ? payload.transactionId : null,
+          type: payload.type,
+          amount_paise: payload.amountPaise,
+          reason: payload.reason,
+        },
+        { onConflict: 'id' }
+      );
       if (error) throw error;
     } else if (type === 'UPDATE_POLICY') {
       const { error } = await sb
@@ -154,22 +239,22 @@ export async function POST(req: Request) {
           default_policy: payload.policy,
           ...(payload.upiId !== undefined ? { upi_id: payload.upiId } : {}),
         })
-        .eq('id', payload.bookId);
+        .eq('id', bookId);
       if (error) throw error;
     }
 
     if (body.audit) {
       await sb.from('audit_logs').insert({
-        book_id: body.audit.bookId,
+        book_id: bookId,
         actor_name: body.audit.actorName,
         action: body.audit.action,
         entity_type: body.audit.entityType,
-        entity_id: body.audit.entityId,
+        entity_id: isUuid(body.audit.entityId) ? body.audit.entityId : null,
         reason: body.audit.details,
       });
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, resolvedBookId: bookId });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Write failed';
     return NextResponse.json({ error: message }, { status: 500 });
