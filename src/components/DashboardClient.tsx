@@ -60,16 +60,16 @@ export function DashboardClient() {
   const [tab, setTab] = useState<'all' | 'customer' | 'supplier' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
 
+  const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+
   // Add party form state
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newType, setNewType] = useState<'customer' | 'supplier'>('customer');
   const [newLimit, setNewLimit] = useState('');
-  const [newInterestEnabled, setNewInterestEnabled] = useState(true);
-  const [newGraceDays, setNewGraceDays] = useState('30');
-  const [newRatePercent, setNewRatePercent] = useState('5');
-
-  const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+  const [newInterestEnabled, setNewInterestEnabled] = useState(false);
+  const [newGraceDays, setNewGraceDays] = useState(String(activeBook.defaultPolicy.graceValue));
+  const [newRatePercent, setNewRatePercent] = useState(String(activeBook.defaultPolicy.ratePercent));
   const bookParties = useMemo(
     () => parties.filter((p) => p.bookId === activeBook.id),
     [parties, activeBook.id]
@@ -144,9 +144,9 @@ export function DashboardClient() {
     setNewName('');
     setNewPhone('');
     setNewLimit('');
-    setNewInterestEnabled(true);
-    setNewGraceDays('30');
-    setNewRatePercent('5');
+    setNewInterestEnabled(false);
+    setNewGraceDays(String(activeBook.defaultPolicy.graceValue));
+    setNewRatePercent(String(activeBook.defaultPolicy.ratePercent));
     setShowAddParty(false);
     router.push(`/party/${newId}`);
   };
@@ -182,13 +182,13 @@ export function DashboardClient() {
           <div className="flex items-center gap-1.5">
             <span
               className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                syncStatus === 'connected'
+                syncStatus !== 'offline'
                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                   : 'bg-amber-50 text-amber-800 border border-amber-200'
               }`}
             >
-              {syncStatus === 'connected' ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
-              {syncStatus === 'connected' ? (lastSyncAt ? `Synced ${lastSyncAt}` : 'Connected') : 'Offline'}
+              {syncStatus !== 'offline' ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
+              {syncStatus !== 'offline' ? (lastSyncAt ? `Synced ${lastSyncAt}` : 'Online') : 'Offline'}
             </span>
           </div>
         </div>
@@ -287,7 +287,7 @@ export function DashboardClient() {
           />
         </div>
 
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="flex flex-wrap gap-1.5 pb-1">
           {(
             [
               { id: 'all', label: 'Sabhi' },

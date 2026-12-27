@@ -8,11 +8,11 @@ export function GloduButton() {
 
   return (
     <a
-      href="https://muse.ai/share/m/ZgpsHuCeSsqw"
+      href="https://muse.ai"
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Open Glodu AI Assistant"
-      className="fixed bottom-36 right-4 md:right-[calc(50%-13rem)] z-50 flex flex-col items-center gap-0.5 group"
+      className="fixed bottom-36 right-4 md:right-[calc(50%-13rem)] z-30 flex flex-col items-center gap-0.5 group"
     >
       <div className="h-12 w-12 rounded-full overflow-hidden bg-white shadow-lg border-2 border-emerald-500 transition-transform active:scale-95">
         <img
