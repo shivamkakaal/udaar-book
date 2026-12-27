@@ -49,43 +49,45 @@ export function buildEntryMessage(params: {
   direction: 'gave' | 'got';
   amountPaise: number;
   balancePaise: number;
+  upiId?: string;
 }): string {
-  const { language = 'hinglish', partyName, direction, amountPaise, balancePaise } = params;
+  const { language = 'hinglish', partyName, direction, amountPaise, balancePaise, upiId } = params;
   const amt = formatRupees(amountPaise);
   const bal = formatRupees(Math.max(0, balancePaise));
   const isClear = balancePaise <= 0;
+  const resolvedUpi = resolveUpiId(upiId);
 
   if (language === 'english') {
     if (direction === 'got') {
       return isClear
         ? `Hello ${partyName}, we have received ${amt}. Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`
-        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}. Thank you! ${MESSAGE_FOOTER_EN}`;
+        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}. Pay on UPI ID: ${resolvedUpi}. ${MESSAGE_FOOTER_EN}`;
     }
     return isClear
       ? `Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`
-      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}. ${MESSAGE_FOOTER_EN}`;
+      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}. Pay on UPI ID: ${resolvedUpi}. ${MESSAGE_FOOTER_EN}`;
   }
 
   if (language === 'hindi') {
     if (direction === 'got') {
       return isClear
         ? `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`
-        : `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। अब आपका बाकी बैलेंस ${bal} है। धन्यवाद! ${MESSAGE_FOOTER}`;
+        : `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। अब आपका बाकी बैलेंस ${bal} है। UPI ID: ${resolvedUpi} पर पेमेंट करें। ${MESSAGE_FOOTER}`;
     }
     return isClear
       ? `आपका खाता क्लियर हो गया है। धन्यवाद! ${MESSAGE_FOOTER}`
-      : `नमस्ते ${partyName} जी, आपके खाते में ${amt} की एंट्री हुई है। अब आपका कुल बाकी बैलेंस ${bal} है। ${MESSAGE_FOOTER}`;
+      : `नमस्ते ${partyName} जी, आपके खाते में ${amt} की एंट्री हुई है। अब आपका कुल बाकी बैलेंस ${bal} है। UPI ID: ${resolvedUpi} पर पेमेंट करें। ${MESSAGE_FOOTER}`;
   }
 
   // Default: hinglish
   if (direction === 'got') {
     return isClear
       ? `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`
-      : `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Ab aapka baaki balance ${bal} hai. Dhanyavaad! ${MESSAGE_FOOTER}`;
+      : `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Ab aapka baaki balance ${bal} hai. UPI ID: ${resolvedUpi} par pay karein. ${MESSAGE_FOOTER}`;
   }
   return isClear
     ? `Aapka khata clear ho gaya hai. Dhanyavaad! ${MESSAGE_FOOTER}`
-    : `Namaste ${partyName} ji, aapke khate mein ${amt} ki entry hui hai. Ab aapka kul baaki balance ${bal} hai. ${MESSAGE_FOOTER}`;
+    : `Namaste ${partyName} ji, aapke khate mein ${amt} ki entry hui hai. Ab aapka kul baaki balance ${bal} hai. UPI ID: ${resolvedUpi} par pay karein. ${MESSAGE_FOOTER}`;
 }
 
 export function buildReminderMessage(params: {

@@ -51,11 +51,10 @@ function DefaultersContent() {
 
     for (const item of allPendingCustomers) {
       totalPending += item.balance.totalDuePaise;
-      const d = item.trust.overdueDays;
-      if (d >= 60) ageing['60+'] += item.balance.totalDuePaise;
-      else if (d >= 31) ageing['31-60'] += item.balance.totalDuePaise;
-      else if (d >= 16) ageing['16-30'] += item.balance.totalDuePaise;
-      else ageing['0-15'] += item.balance.totalDuePaise;
+      ageing['0-15'] += item.trust.ageingByEntry['0-15'];
+      ageing['16-30'] += item.trust.ageingByEntry['16-30'];
+      ageing['31-60'] += item.trust.ageingByEntry['31-60'];
+      ageing['60+'] += item.trust.ageingByEntry['60+'];
 
       if (item.party.promiseDate === today) {
         promiseToday.push(item);
@@ -71,11 +70,7 @@ function DefaultersContent() {
   const defaulters = useMemo(() => {
     const filtered = allPendingCustomers.filter(({ trust }) => {
       if (bucketFilter === 'all') return true;
-      const d = trust.overdueDays;
-      if (bucketFilter === '60+') return d >= 60;
-      if (bucketFilter === '31-60') return d >= 31 && d < 60;
-      if (bucketFilter === '16-30') return d >= 16 && d <= 30;
-      return d <= 15;
+      return trust.ageingByEntry[bucketFilter] > 0;
     });
 
     return [...filtered].sort((a, b) => {
@@ -85,9 +80,9 @@ function DefaultersContent() {
       if (sortBy === 'no_payment_days') {
         return (b.trust.daysSinceLastPayment ?? 0) - (a.trust.daysSinceLastPayment ?? 0);
       }
-      const overdueDiff = b.trust.overdueDays - a.trust.overdueDays;
-      if (overdueDiff !== 0) return overdueDiff;
-      return b.trust.pendingDays - a.trust.pendingDays;
+      const pendingDiff = b.trust.pendingDays - a.trust.pendingDays;
+      if (pendingDiff !== 0) return pendingDiff;
+      return b.trust.overdueDays - a.trust.overdueDays;
     });
   }, [allPendingCustomers, sortBy, bucketFilter]);
 
@@ -333,9 +328,8 @@ function DefaultersContent() {
                       <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
                           <Clock className="h-3 w-3" />
-                          {trust.overdueDays > 0
-                            ? `${trust.overdueDays} din overdue`
-                            : `${trust.pendingDays} din pending`}
+                          {trust.pendingDays} din pending
+                          {trust.overdueDays > 0 ? ` (${trust.overdueDays}d overdue)` : ''}
                         </span>
                         {trust.daysSinceLastPayment !== null && (
                           <span className="text-slate-500">

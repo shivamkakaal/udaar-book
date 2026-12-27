@@ -142,11 +142,12 @@ function ReportsContent() {
   }, [bookCustomers, getPartyBalance, transactions]);
 
   const ageing = useMemo(() => {
-    const buckets = { '1-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
+    const buckets = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
     for (const d of defaulters) {
-      if (d.trust.ageingBucket !== 'current') {
-        buckets[d.trust.ageingBucket] += d.balance.totalDuePaise;
-      }
+      buckets['0-15'] += d.trust.ageingByEntry['0-15'];
+      buckets['16-30'] += d.trust.ageingByEntry['16-30'];
+      buckets['31-60'] += d.trust.ageingByEntry['31-60'];
+      buckets['60+'] += d.trust.ageingByEntry['60+'];
     }
     return buckets;
   }, [defaulters]);
@@ -435,7 +436,7 @@ function ReportsContent() {
               <div className="grid grid-cols-4 gap-2 text-center">
                 {(
                   [
-                    { label: '1-15d', val: ageing['1-15'] },
+                    { label: '0-15d', val: ageing['0-15'] },
                     { label: '16-30d', val: ageing['16-30'] },
                     { label: '31-60d', val: ageing['31-60'] },
                     { label: '60+d', val: ageing['60+'] },

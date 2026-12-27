@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useSyncExternalStore } from 'react';
+import { useState, useEffect } from 'react';
 import { CheckCircle2, Download, Upload, LogOut, Trash2 } from 'lucide-react';
 import { useUdhaarStore, Book } from '@/store/useUdhaarStore';
 import { createClient } from '@/lib/supabase/client';
@@ -424,17 +424,7 @@ function SettingsForm({ book }: { book: Book }) {
   );
 }
 
-function subscribePersist(cb: () => void) {
-  if (!useUdhaarStore.persist) return () => {};
-  return useUdhaarStore.persist.onFinishHydration(cb);
-}
-
-function getPersistDone() {
-  return useUdhaarStore.persist ? useUdhaarStore.persist.hasHydrated() : true;
-}
-
 export default function SettingsPage() {
-  const hasHydrated = useSyncExternalStore(subscribePersist, getPersistDone, () => false);
   const { books, activeBookId, hydrateFromServer } = useUdhaarStore();
   useEffect(() => {
     hydrateFromServer();
@@ -444,7 +434,7 @@ export default function SettingsPage() {
     book.reminderSchedule?.overdueIntervals?.length
       ? book.reminderSchedule.overdueIntervals.join(',')
       : '15,30,60';
-  const formKey = `${book.id}:${book.defaultPolicy.interestEnabled}:${book.defaultPolicy.graceValue}:${book.defaultPolicy.graceUnit}:${book.defaultPolicy.ratePercent}:${book.defaultPolicy.ratePeriod}:${book.defaultPolicy.interestType}:${book.upiId}:${scheduleIntervals}:${book.reminderSchedule?.smsFallback ?? true}`;
+  const formKey = `${book.id}:${book.defaultPolicy.interestEnabled}:${book.defaultPolicy.graceValue}:${book.defaultPolicy.graceUnit}:${book.defaultPolicy.ratePercent}:${book.defaultPolicy.ratePeriod}:${book.defaultPolicy.interestType}:${resolveUpiId(book.upiId)}:${scheduleIntervals}:${book.reminderSchedule?.smsFallback ?? true}`;
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
@@ -454,11 +444,7 @@ export default function SettingsPage() {
       </header>
 
       <InstallPromptBanner alwaysShowInSettings />
-      {hasHydrated ? (
-        <SettingsForm key={formKey} book={book} />
-      ) : (
-        <div className="p-6 text-center text-xs text-slate-500">Settings load ho rahi hain...</div>
-      )}
+      <SettingsForm key={formKey} book={book} />
 
       <BottomNav />
     </div>

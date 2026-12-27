@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useSyncExternalStore } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -25,22 +25,9 @@ import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
 import { InstallPromptBanner } from './InstallPromptBanner';
 
-function subscribePersistHydration(cb: () => void) {
-  if (!useUdhaarStore.persist) return () => {};
-  return useUdhaarStore.persist.onFinishHydration(cb);
-}
-
-function getPersistHydrated() {
-  return useUdhaarStore.persist ? useUdhaarStore.persist.hasHydrated() : true;
-}
-
 export function DashboardClient() {
   const router = useRouter();
-  const hasLocalHydrated = useSyncExternalStore(
-    subscribePersistHydration,
-    getPersistHydrated,
-    () => false
-  );
+  const [syncWaitExpired, setSyncWaitExpired] = useState(false);
 
   const {
     books,
@@ -71,6 +58,7 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
+    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 3000);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer();
@@ -79,6 +67,7 @@ export function DashboardClient() {
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     return () => {
+      clearTimeout(fallbackTimer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
@@ -121,9 +110,9 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Wait for local storage + initial online server sync so stale/archived totals or Rs 0 never flash
-  const showInitialLoading =
-    !hasLocalHydrated || (!isHydrated && syncStatus !== 'offline');
+  // Wait briefly for initial online server sync so stale/archived totals or Rs 0 don't flash,
+  // with a 3s timeout safety net so Home never gets stuck on loading
+  const showInitialLoading = !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
@@ -351,12 +340,12 @@ export function DashboardClient() {
           </div>
         )}
 
-        {/* Paise Lene Hain / Paise Dene Hain Totals - Big Papa-friendly cards */}
+        {/* Paise Diye (Baaki Balance) / Paise Mile (Dena Hai) Totals - Big Papa-friendly cards */}
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-rose-50/80 border border-rose-200 rounded-2xl p-3.5">
-            <div className="flex items-center gap-1 text-xs font-bold text-rose-700 mb-1">
+            <div className="flex items-center gap-1 text-xs font-extrabold text-rose-700 mb-1">
               <ArrowDownLeft className="h-4 w-4 shrink-0" />
-              <span>Paise Lene Hain</span>
+              <span>Baaki Balance</span>
             </div>
             {showInitialLoading ? (
               <div className="h-8 w-24 rounded-lg bg-rose-200/60 animate-pulse" />
@@ -365,13 +354,13 @@ export function DashboardClient() {
                 {formatRupees(totals.milega)}
               </div>
             )}
-            <div className="text-[11px] text-rose-700/80 mt-0.5 font-semibold">
-              Baaki Balance{!showInitialLoading && totals.totalInterest > 0 ? ` (+${formatRupees(totals.totalInterest)} byaaj)` : ''}
+            <div className="text-[11px] text-rose-700/85 mt-0.5 font-semibold">
+              Paise Lene Hain{!showInitialLoading && totals.totalInterest > 0 ? ` (+${formatRupees(totals.totalInterest)} byaaj)` : ''}
             </div>
           </div>
 
           <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-3.5">
-            <div className="flex items-center gap-1 text-xs font-bold text-emerald-700 mb-1">
+            <div className="flex items-center gap-1 text-xs font-extrabold text-emerald-700 mb-1">
               <ArrowUpRight className="h-4 w-4 shrink-0" />
               <span>Paise Dene Hain</span>
             </div>
@@ -383,7 +372,7 @@ export function DashboardClient() {
               </div>
             )}
             {!showInitialLoading && (
-              <div className="text-[11px] text-emerald-800/80 mt-0.5 font-semibold">
+              <div className="text-[11px] text-emerald-800/85 mt-0.5 font-semibold">
                 You&apos;ll Give • Overdue: {totals.overdueCount}
               </div>
             )}

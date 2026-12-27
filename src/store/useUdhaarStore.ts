@@ -497,9 +497,9 @@ export const useUdhaarStore = create<UdhaarState>()(
       syncError: null,
       syncJustCompleted: false,
       lastSyncAt: null,
-      pendingSyncCount: 0,
+      pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
       isModalOpen: false,
-      autoSendMessage: true,
+      autoSendMessage: false,
       messageChannel: 'whatsapp',
       partySortBy: 'recent',
 
@@ -1569,17 +1569,25 @@ export const useUdhaarStore = create<UdhaarState>()(
         messageChannel: state.messageChannel,
         partySortBy: state.partySortBy,
       }),
-      onRehydrateStorage: () => (state) => {
-        if (state) {
-          const fixedBooks = state.books.map((b) => ({
-            ...b,
-            upiId: resolveUpiId(b.upiId),
-          }));
-          useUdhaarStore.setState({
-            books: fixedBooks,
-            pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
-          });
-        }
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<UdhaarState> | undefined) ?? {};
+        const mergedBooks =
+          Array.isArray(persisted.books) && persisted.books.length > 0
+            ? persisted.books.map((b) => ({
+                ...b,
+                upiId: resolveUpiId(b.upiId),
+                reminderSchedule: b.reminderSchedule?.overdueIntervals?.length
+                  ? b.reminderSchedule
+                  : DEFAULT_REMINDER_SCHEDULE,
+              }))
+            : currentState.books;
+        return {
+          ...currentState,
+          ...persisted,
+          books: mergedBooks,
+          autoSendMessage: false,
+          pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
+        };
       },
     }
   )

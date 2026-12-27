@@ -72,7 +72,6 @@ function PartyLedgerContent() {
     syncStatus,
     pendingSyncCount,
     auditLogs,
-    autoSendMessage,
     messageChannel,
   } = useUdhaarStore();
 
@@ -339,6 +338,7 @@ function PartyLedgerContent() {
           direction,
           amountPaise: tx.amountPaise,
           balancePaise: updatedBalance,
+          upiId: effectiveUpiId,
         });
         const url =
           messageChannel === 'sms'
@@ -662,7 +662,7 @@ function PartyLedgerContent() {
             <button
               type="button"
               onClick={() => {
-                setSendWa(autoSendMessage);
+                setSendWa(false);
                 setLimitConfirmed(false);
                 setShowExtraEntryFields(false);
                 setEntryModal('gave');
@@ -674,7 +674,7 @@ function PartyLedgerContent() {
             <button
               type="button"
               onClick={() => {
-                setSendWa(autoSendMessage);
+                setSendWa(false);
                 setPaymentMode('cash');
                 setLimitConfirmed(false);
                 setShowExtraEntryFields(false);
@@ -985,7 +985,7 @@ function PartyLedgerContent() {
       <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
         <button
           onClick={() => {
-            setSendWa(autoSendMessage);
+            setSendWa(false);
             setLimitConfirmed(false);
             setShowExtraEntryFields(false);
             setEntryModal('gave');
@@ -996,7 +996,7 @@ function PartyLedgerContent() {
         </button>
         <button
           onClick={() => {
-            setSendWa(autoSendMessage);
+            setSendWa(false);
             setPaymentMode('cash');
             setLimitConfirmed(false);
             setShowExtraEntryFields(false);
@@ -1107,7 +1107,7 @@ function PartyLedgerContent() {
                   onChange={(e) => setSendWa(e.target.checked)}
                   className="rounded accent-emerald-600"
                 />
-                Message bhejo ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
+                WhatsApp / SMS par receipt bhejein ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
               </label>
 
               <button
