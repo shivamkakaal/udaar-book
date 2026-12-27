@@ -154,6 +154,13 @@ const DEFAULT_POLICY: InterestPolicySnapshot = {
   allocationRule: 'interest_first',
 };
 
+const DEFAULT_REMINDER_SCHEDULE: ReminderSchedule = {
+  beforeDueDays: 3,
+  onDueDate: true,
+  overdueIntervals: [15, 30, 60],
+  smsFallback: true,
+};
+
 const INITIAL_BOOKS: Book[] = [
   {
     id: 'book-pgs',
@@ -163,6 +170,7 @@ const INITIAL_BOOKS: Book[] = [
     phone: '9876543210',
     defaultPolicy: DEFAULT_POLICY,
     managerWaiverLimitPaise: 500_00,
+    reminderSchedule: DEFAULT_REMINDER_SCHEDULE,
   },
 ];
 
@@ -361,7 +369,7 @@ function enqueueSyncItem(item: QueuedSyncItem, reason?: string) {
   writeOfflineQueue(existing);
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
   useUdhaarStore.setState({
-    pendingSyncCount: existing.length,
+    pendingSyncCount: existing.length + inFlightSyncPromises.size,
     syncStatus: offline ? 'offline' : reason ? 'error' : 'connected',
     syncError: offline ? null : reason ?? null,
     syncJustCompleted: false,
@@ -408,15 +416,21 @@ async function syncToServer(type: string, payload: unknown, audit?: unknown) {
         syncStatus: 'connected',
         syncError: null,
         lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        pendingSyncCount: readOfflineQueue().length,
+        pendingSyncCount: readOfflineQueue().length + Math.max(0, inFlightSyncPromises.size - 1),
       });
     }
   })();
   inFlightSyncPromises.add(task);
+  useUdhaarStore.setState({
+    pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
+  });
   try {
     await task;
   } finally {
     inFlightSyncPromises.delete(task);
+    useUdhaarStore.setState({
+      pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
+    });
   }
 }
 
@@ -534,7 +548,14 @@ export const useUdhaarStore = create<UdhaarState>()(
             return;
           }
 
-          let res = await fetch('/api/sync');
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          let res: Response;
+          try {
+            res = await fetch('/api/sync', { signal: controller.signal });
+          } finally {
+            clearTimeout(timer);
+          }
           if (!res.ok) {
             let errMsg = `Sync failed (HTTP ${res.status})`;
             try {
@@ -667,15 +688,37 @@ export const useUdhaarStore = create<UdhaarState>()(
             }
           }
 
-          const books: Book[] = data.books.map((b: Record<string, unknown>) => ({
-            id: String(b.id),
-            name: String(b.name),
-            shopName: String(b.shop_name),
-            upiId: String(b.upi_id ?? 'shivam@upi'),
-            phone: String(b.phone ?? ''),
-            defaultPolicy: (b.default_policy as InterestPolicySnapshot) ?? DEFAULT_POLICY,
-            managerWaiverLimitPaise: Number(b.manager_waiver_limit_paise ?? 50000),
-          }));
+          const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));
+          const books: Book[] = data.books.map((b: Record<string, unknown>) => {
+            const id = String(b.id);
+            const prevBook = prevBooksMap.get(id);
+            const rawPolicy = ((b.default_policy as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+            const { _reminderSchedule, ...cleanPolicy } = rawPolicy;
+            const serverSchedule = _reminderSchedule as ReminderSchedule | undefined;
+            const mergedSchedule = serverSchedule ?? prevBook?.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE;
+            const normalizedIntervals =
+              Array.isArray(mergedSchedule.overdueIntervals) && mergedSchedule.overdueIntervals.length > 0
+                ? mergedSchedule.overdueIntervals
+                : DEFAULT_REMINDER_SCHEDULE.overdueIntervals;
+
+            return {
+              id,
+              name: String(b.name),
+              shopName: String(b.shop_name),
+              upiId: String(b.upi_id ?? 'shivam@upi'),
+              phone: String(b.phone ?? ''),
+              defaultPolicy: Object.keys(cleanPolicy).length
+                ? ({ ...DEFAULT_POLICY, ...cleanPolicy } as InterestPolicySnapshot)
+                : DEFAULT_POLICY,
+              managerWaiverLimitPaise: Number(b.manager_waiver_limit_paise ?? 50000),
+              reminderSchedule: {
+                beforeDueDays: mergedSchedule.beforeDueDays ?? 3,
+                onDueDate: mergedSchedule.onDueDate ?? true,
+                overdueIntervals: normalizedIntervals,
+                smsFallback: mergedSchedule.smsFallback ?? true,
+              },
+            };
+          });
 
           const existingPartyMap = new Map(get().parties.map((p) => [p.id, p]));
           const parties: Party[] = (data.parties ?? [])
@@ -836,6 +879,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       },
 
       updateBookPolicy: (bookId, policy, upiId) => {
+        const currentBook = get().books.find((b) => b.id === bookId);
         const audit = {
           id: `log-${Date.now()}`,
           bookId,
@@ -852,28 +896,56 @@ export const useUdhaarStore = create<UdhaarState>()(
           ),
           auditLogs: [audit, ...s.auditLogs],
         }));
-        syncToServer('UPDATE_POLICY', { bookId, policy, upiId }, audit);
+        syncToServer(
+          'UPDATE_POLICY',
+          {
+            bookId,
+            policy,
+            upiId,
+            reminderSchedule: currentBook?.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE,
+          },
+          audit
+        );
       },
 
-      updateReminderSchedule: (bookId, schedule) =>
+      updateReminderSchedule: (bookId, schedule) => {
+        const currentBook = get().books.find((b) => b.id === bookId);
+        const normalizedSchedule: ReminderSchedule = {
+          ...schedule,
+          overdueIntervals:
+            schedule.overdueIntervals.length > 0
+              ? schedule.overdueIntervals
+              : DEFAULT_REMINDER_SCHEDULE.overdueIntervals,
+        };
+        const audit = {
+          id: `log-${Date.now()}`,
+          bookId,
+          actorName: `User (${get().currentRole})`,
+          action: 'REMINDER_SCHEDULE_UPDATED',
+          entityType: 'book',
+          entityId: bookId,
+          details: `Updated reminder schedule: ${normalizedSchedule.overdueIntervals.join('/')} days, SMS fallback: ${normalizedSchedule.smsFallback ? 'ON' : 'OFF'}`,
+          createdAt: new Date().toISOString(),
+        };
         set((s) => ({
           books: s.books.map((b) =>
-            b.id === bookId ? { ...b, reminderSchedule: schedule } : b
+            b.id === bookId ? { ...b, reminderSchedule: normalizedSchedule } : b
           ),
-          auditLogs: [
+          auditLogs: [audit, ...s.auditLogs],
+        }));
+        if (currentBook) {
+          syncToServer(
+            'UPDATE_POLICY',
             {
-              id: `log-${Date.now()}`,
               bookId,
-              actorName: `User (${s.currentRole})`,
-              action: 'REMINDER_SCHEDULE_UPDATED',
-              entityType: 'book',
-              entityId: bookId,
-              details: `Updated reminder schedule: ${schedule.overdueIntervals.join('/')} days, SMS fallback: ${schedule.smsFallback ? 'ON' : 'OFF'}`,
-              createdAt: new Date().toISOString(),
+              policy: currentBook.defaultPolicy,
+              upiId: currentBook.upiId,
+              reminderSchedule: normalizedSchedule,
             },
-            ...s.auditLogs,
-          ],
-        })),
+            audit
+          );
+        }
+      },
 
       setPromiseDate: (partyId, promiseDate) =>
         set((s) => {
@@ -1448,8 +1520,14 @@ export const useUdhaarStore = create<UdhaarState>()(
 
         const ledgerStates = computeLedgerInterest(creditEntries, paymentEvents, waiverEvents, asOfDate);
 
-        const principalPaise = ledgerStates.reduce((sum, st) => sum + st.outstandingPrincipalPaise, 0);
-        const interestPaise = ledgerStates.reduce((sum, st) => sum + st.netInterestPaise, 0);
+        const principalPaise = Math.max(
+          0,
+          ledgerStates.reduce((sum, st) => sum + Math.max(0, st.outstandingPrincipalPaise), 0)
+        );
+        const interestPaise = Math.max(
+          0,
+          ledgerStates.reduce((sum, st) => sum + Math.max(0, st.netInterestPaise), 0)
+        );
         const totalDuePaise = principalPaise + interestPaise;
 
         const openDueDates = creditEntries
@@ -1491,6 +1569,13 @@ export const useUdhaarStore = create<UdhaarState>()(
         messageChannel: state.messageChannel,
         partySortBy: state.partySortBy,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (state) {
+          useUdhaarStore.setState({
+            pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
+          });
+        }
+      },
     }
   )
 );

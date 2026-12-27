@@ -306,10 +306,14 @@ export async function POST(req: Request) {
       );
       if (error) throw error;
     } else if (type === 'UPDATE_POLICY') {
+      const policyWithSchedule = {
+        ...(payload.policy ?? {}),
+        ...(payload.reminderSchedule ? { _reminderSchedule: payload.reminderSchedule } : {}),
+      };
       const { error } = await sb
         .from('books')
         .update({
-          default_policy: payload.policy,
+          default_policy: policyWithSchedule,
           ...(payload.upiId !== undefined ? { upi_id: payload.upiId } : {}),
         })
         .eq('id', bookId);

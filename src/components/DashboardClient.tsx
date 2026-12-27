@@ -121,9 +121,9 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Show loading skeleton ONLY when local storage hasn't finished hydrating OR first-ever empty sync is running
+  // Wait for local storage + initial online server sync so stale/archived totals or Rs 0 never flash
   const showInitialLoading =
-    !hasLocalHydrated || (!isHydrated && parties.length === 0 && syncStatus === 'syncing');
+    !hasLocalHydrated || (!isHydrated && syncStatus !== 'offline');
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
@@ -153,7 +153,7 @@ export function DashboardClient() {
         denaHai += balance.totalDuePaise;
       }
       if (balance.isOverdue) overdueCount += 1;
-      totalInterest += balance.interestPaise;
+      totalInterest += Math.max(0, balance.interestPaise);
     }
     return { milega, denaHai, overdueCount, totalInterest };
   }, [partySummaries]);
@@ -250,20 +250,18 @@ export function DashboardClient() {
 
   const syncChipLabel =
     syncStatus === 'offline'
-      ? pendingSyncCount > 0
-        ? `Offline · ${pendingSyncCount} pending`
-        : 'Offline'
+      ? `Offline · ${pendingSyncCount} pending`
       : syncStatus === 'syncing'
-      ? pendingSyncCount > 0
-        ? `Syncing (${pendingSyncCount} pending)...`
-        : 'Syncing...'
+      ? `Syncing · ${pendingSyncCount} pending`
+      : syncStatus === 'error'
+      ? `Sync Error · ${pendingSyncCount} pending`
       : pendingSyncCount > 0
       ? `${pendingSyncCount} pending sync`
       : syncJustCompleted
-      ? 'Synced ✓'
+      ? 'Synced · 0 pending ✓'
       : lastSyncAt
-      ? `Synced ${lastSyncAt}`
-      : 'Online';
+      ? `Synced ${lastSyncAt} · 0 pending`
+      : 'Online · 0 pending';
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">

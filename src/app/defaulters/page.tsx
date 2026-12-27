@@ -12,7 +12,7 @@ import { BottomNav } from '@/components/BottomNav';
 type BucketFilter = 'all' | '0-15' | '16-30' | '31-60' | '60+';
 
 function DefaultersContent() {
-  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder } = useUdhaarStore();
+  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder, setPromiseDate } = useUdhaarStore();
   const [sortBy, setSortBy] = useState<'oldest_pending' | 'highest_amount' | 'no_payment_days'>('oldest_pending');
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('all');
 
@@ -310,70 +310,85 @@ function DefaultersContent() {
               return (
                 <div
                   key={party.id}
-                  className="bg-white p-3.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2"
+                  className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-2"
                 >
-                  <Link href={`/party/${party.id}`} className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotColor}`} />
-                      <span className="font-bold text-sm text-slate-900 truncate">
-                        {party.name}
-                      </span>
-                      {balance.isOverdue && (
-                        <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-                      )}
-                    </div>
-                    <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
-                        <Clock className="h-3 w-3" />
-                        {trust.overdueDays > 0
-                          ? `${trust.overdueDays} din overdue`
-                          : `${trust.pendingDays} din pending`}
-                      </span>
-                      {trust.daysSinceLastPayment !== null && (
-                        <span className="text-slate-500">
-                          • {trust.daysSinceLastPayment}d se payment nahi
+                  <div className="flex items-center justify-between gap-2">
+                    <Link href={`/party/${party.id}`} className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${dotColor}`} />
+                        <span className="font-bold text-sm text-slate-900 truncate">
+                          {party.name}
                         </span>
-                      )}
-                    </div>
-                    {party.promiseDate && (
-                      <div className="text-[10px] text-indigo-700 font-semibold mt-0.5">
-                        Promise: {formatDateIN(party.promiseDate)}
+                        {balance.isOverdue && (
+                          <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                        )}
                       </div>
-                    )}
-                  </Link>
+                      <div className="text-[11px] text-slate-600 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-rose-700">
+                          <Clock className="h-3 w-3" />
+                          {trust.overdueDays > 0
+                            ? `${trust.overdueDays} din overdue`
+                            : `${trust.pendingDays} din pending`}
+                        </span>
+                        {trust.daysSinceLastPayment !== null && (
+                          <span className="text-slate-500">
+                            • {trust.daysSinceLastPayment}d se payment nahi
+                          </span>
+                        )}
+                      </div>
+                    </Link>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="text-right">
-                      <div className="font-extrabold text-sm text-rose-600">
-                        {formatRupees(balance.totalDuePaise)}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <div className="font-extrabold text-sm text-rose-600">
+                          {formatRupees(balance.totalDuePaise)}
+                        </div>
+                        {balance.interestPaise > 0 && (
+                          <div className="text-[10px] text-amber-700 font-medium">
+                            +{formatRupees(balance.interestPaise)} byaaj
+                          </div>
+                        )}
                       </div>
-                      {balance.interestPaise > 0 && (
-                        <div className="text-[10px] text-amber-700 font-medium">
-                          +{formatRupees(balance.interestPaise)} byaaj
+                      {party.phone && (
+                        <div className="flex items-center gap-1">
+                          <a
+                            href={`tel:${party.phone}`}
+                            className="p-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
+                            title="Call"
+                          >
+                            <Phone className="h-3.5 w-3.5" />
+                          </a>
+                          <a
+                            href={buildWhatsAppUrl(party.phone, msg)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp', 'reminder')}
+                            className="p-2 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100"
+                            title="WhatsApp Reminder"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                          </a>
                         </div>
                       )}
                     </div>
-                    {party.phone && (
-                      <div className="flex items-center gap-1">
-                        <a
-                          href={`tel:${party.phone}`}
-                          className="p-2 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200"
-                          title="Call"
-                        >
-                          <Phone className="h-3.5 w-3.5" />
-                        </a>
-                        <a
-                          href={buildWhatsAppUrl(party.phone, msg)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => logReminder(activeBookId, party.id, party.name, 'whatsapp', 'reminder')}
-                          className="p-2 bg-emerald-50 text-emerald-700 rounded-lg hover:bg-emerald-100"
-                          title="WhatsApp Reminder"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5" />
-                        </a>
-                      </div>
-                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
+                    <span
+                      className={`font-semibold ${
+                        party.promiseDate ? 'text-indigo-700' : 'text-slate-400'
+                      }`}
+                    >
+                      Promise:{' '}
+                      {party.promiseDate ? formatDateIN(party.promiseDate) : 'Set nahi'}
+                    </span>
+                    <input
+                      type="date"
+                      value={party.promiseDate || ''}
+                      onChange={(e) => setPromiseDate(party.id, e.target.value)}
+                      aria-label={`Promise date for ${party.name}`}
+                      className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-slate-50 text-slate-700"
+                    />
                   </div>
                 </div>
               );

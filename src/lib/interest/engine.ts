@@ -75,7 +75,12 @@ export function calculateAccruedInterestPaise(
   daysAfterInterestFreeTill: number,
   policy: InterestPolicySnapshot
 ): number {
-  if (!policy.interestEnabled || principalPaise <= 0 || daysAfterInterestFreeTill <= 0) {
+  if (
+    !policy.interestEnabled ||
+    principalPaise <= 0 ||
+    daysAfterInterestFreeTill <= 0 ||
+    !(policy.ratePercent > 0)
+  ) {
     return 0;
   }
 
@@ -228,19 +233,19 @@ export function computeLedgerInterest(
 
         if (st.entry.policy.allocationRule === 'interest_first') {
           const interestPaid = Math.min(remainingPayment, netInterest);
-          st.accruedInterestPaise -= interestPaid;
+          st.accruedInterestPaise = Math.max(0, st.accruedInterestPaise - interestPaid);
           remainingPayment -= interestPaid;
 
           const principalPaid = Math.min(remainingPayment, st.outstandingPrincipalPaise);
-          st.outstandingPrincipalPaise -= principalPaid;
+          st.outstandingPrincipalPaise = Math.max(0, st.outstandingPrincipalPaise - principalPaid);
           remainingPayment -= principalPaid;
         } else {
           const principalPaid = Math.min(remainingPayment, st.outstandingPrincipalPaise);
-          st.outstandingPrincipalPaise -= principalPaid;
+          st.outstandingPrincipalPaise = Math.max(0, st.outstandingPrincipalPaise - principalPaid);
           remainingPayment -= principalPaid;
 
           const interestPaid = Math.min(remainingPayment, netInterest);
-          st.accruedInterestPaise -= interestPaid;
+          st.accruedInterestPaise = Math.max(0, st.accruedInterestPaise - interestPaid);
           remainingPayment -= interestPaid;
         }
       }

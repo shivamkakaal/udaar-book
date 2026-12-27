@@ -1,8 +1,8 @@
 'use client';
 
-import { Suspense, useState } from 'react';
+import { Suspense, useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { ShieldCheck, Trash2, RotateCcw } from 'lucide-react';
+import { ShieldCheck, Trash2, RotateCcw, AlertTriangle } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN } from '@/lib/format';
 import { BottomNav } from '@/components/BottomNav';
@@ -18,9 +18,19 @@ function AuditContent() {
     purgeParty,
     restoreTransaction,
     purgeTransaction,
+    setModalOpen,
   } = useUdhaarStore();
 
   const [selectedTab, setSelectedTab] = useState<'audit' | 'recycle' | null>(null);
+  const [confirmPurge, setConfirmPurge] = useState<{
+    kind: 'party' | 'tx';
+    id: string;
+    label: string;
+  } | null>(null);
+  useEffect(() => {
+    setModalOpen(Boolean(confirmPurge));
+    return () => setModalOpen(false);
+  }, [confirmPurge, setModalOpen]);
   const queryTab = searchParams.get('tab') === 'recycle' ? 'recycle' : 'audit';
   const tab = selectedTab ?? queryTab;
 
@@ -123,7 +133,13 @@ function AuditContent() {
                         <RotateCcw className="h-3.5 w-3.5" /> Restore
                       </button>
                       <button
-                        onClick={() => purgeParty(p.id)}
+                        onClick={() =>
+                          setConfirmPurge({
+                            kind: 'party',
+                            id: p.id,
+                            label: p.name,
+                          })
+                        }
                         className="p-1.5 text-slate-400 hover:text-rose-600"
                         title="Remove permanently from app"
                       >
@@ -166,7 +182,13 @@ function AuditContent() {
                           <RotateCcw className="h-3.5 w-3.5" /> Restore
                         </button>
                         <button
-                          onClick={() => purgeTransaction(tx.id)}
+                          onClick={() =>
+                            setConfirmPurge({
+                              kind: 'tx',
+                              id: tx.id,
+                              label: `${party?.name ?? 'Entry'} • ${formatRupees(tx.amountPaise)}`,
+                            })
+                          }
                           className="p-1.5 text-slate-400 hover:text-rose-600"
                           title="Remove permanently from app"
                         >
@@ -181,6 +203,45 @@ function AuditContent() {
           </>
         )}
       </div>
+
+      {confirmPurge && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl space-y-3">
+            <div className="flex items-start gap-2.5 text-rose-700">
+              <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Hamesha ke liye delete karein?</h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  Kya aap pakka <strong>{confirmPurge.label}</strong> ko Recycle Bin se hamesha ke liye hatana chahte hain? App mein ye wapas nahi aayega.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmPurge(null)}
+                className="py-2.5 border border-slate-300 rounded-xl text-sm font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirmPurge.kind === 'party') {
+                    purgeParty(confirmPurge.id);
+                  } else {
+                    purgeTransaction(confirmPurge.id);
+                  }
+                  setConfirmPurge(null);
+                }}
+                className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-sm font-semibold"
+              >
+                Haan, Delete Karein
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <BottomNav />
     </div>

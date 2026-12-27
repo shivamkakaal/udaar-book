@@ -223,4 +223,40 @@ describe('Udhaar Book Interest Engine - 8 Worked Examples (PRD 6.4)', () => {
     expect(states[2].outstandingPrincipalPaise).toBe(600_00);
     expect(states[2].netInterestPaise).toBe(0);
   });
+
+  it('never returns negative accrued or net interest even on negative rate or excess waiver/overpayment', () => {
+    const negRateInterest = calculateAccruedInterestPaise(10_000_00, 30, {
+      ...basePolicy,
+      ratePercent: -5,
+    });
+    expect(negRateInterest).toBe(0);
+
+    const [st] = computeLedgerInterest(
+      [
+        {
+          id: 'e1',
+          principalPaise: 1_000_00,
+          entryDate: '2026-01-01',
+          dueDate: '2026-03-01',
+          interestFreeTill: '2026-03-01',
+          policy: basePolicy,
+        },
+      ],
+      [{ id: 'p1', date: '2026-04-01', amountPaise: 5_000_00 }],
+      [
+        {
+          id: 'w1',
+          date: '2026-04-01',
+          entryId: 'e1',
+          amountPaise: 2_000_00,
+          type: 'waiver',
+          reason: 'Over-waived',
+        },
+      ],
+      '2026-05-01'
+    );
+    expect(st.accruedInterestPaise).toBeGreaterThanOrEqual(0);
+    expect(st.netInterestPaise).toBe(0);
+    expect(st.outstandingPrincipalPaise).toBe(0);
+  });
 });

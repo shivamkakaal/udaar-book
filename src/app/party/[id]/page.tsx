@@ -537,9 +537,9 @@ function PartyLedgerContent() {
                 {party.dueDate && balance.totalDuePaise > 0 && (
                   <span className="ml-1.5">• Due: {formatDateIN(party.dueDate)}</span>
                 )}
-                {syncStatus === 'offline' && (
+                {(syncStatus === 'offline' || syncStatus === 'syncing' || pendingSyncCount > 0) && (
                   <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-400/90 text-slate-900 text-[10px] font-bold">
-                    Offline{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}
+                    {syncStatus === 'offline' ? 'Offline' : syncStatus === 'syncing' ? 'Syncing' : 'Pending'} · {pendingSyncCount} pending
                   </span>
                 )}
               </p>

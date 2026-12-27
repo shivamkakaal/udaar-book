@@ -145,8 +145,14 @@ function ReportsContent() {
     return buckets;
   }, [defaulters]);
 
-  const totalPrincipal = defaulters.reduce((s, d) => s + d.balance.principalPaise, 0);
-  const totalInterest = defaulters.reduce((s, d) => s + d.balance.interestPaise, 0);
+  const totalPrincipal = Math.max(
+    0,
+    defaulters.reduce((s, d) => s + Math.max(0, d.balance.principalPaise), 0)
+  );
+  const totalInterest = Math.max(
+    0,
+    defaulters.reduce((s, d) => s + Math.max(0, d.balance.interestPaise), 0)
+  );
 
   const handleExportCsv = () => {
     if (reportTab === 'transactions') {

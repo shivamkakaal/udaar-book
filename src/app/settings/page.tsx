@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useSyncExternalStore } from 'react';
 import { CheckCircle2, Download, Upload, LogOut, Trash2 } from 'lucide-react';
 import { useUdhaarStore, Book } from '@/store/useUdhaarStore';
 import { createClient } from '@/lib/supabase/client';
@@ -30,9 +30,10 @@ function SettingsForm({ book }: { book: Book }) {
   const [ratePeriod, setRatePeriod] = useState<'monthly' | 'yearly'>(book.defaultPolicy.ratePeriod);
   const [interestType, setInterestType] = useState<'simple' | 'compound'>(book.defaultPolicy.interestType);
   const [upiId, setUpiId] = useState(book.upiId);
-  const [overdueIntervals, setOverdueIntervals] = useState(
-    (book.reminderSchedule?.overdueIntervals ?? [15, 30, 60]).join(', ')
-  );
+  const [overdueIntervals, setOverdueIntervals] = useState(() => {
+    const arr = book.reminderSchedule?.overdueIntervals;
+    return Array.isArray(arr) && arr.length > 0 ? arr.join(', ') : '15, 30, 60';
+  });
   const [smsFallback, setSmsFallback] = useState(
     book.reminderSchedule?.smsFallback ?? true
   );
@@ -57,10 +58,14 @@ function SettingsForm({ book }: { book: Book }) {
       .split(',')
       .map((s) => Number(s.trim()))
       .filter((n) => n > 0);
+    const finalIntervals = parsedIntervals.length ? parsedIntervals : [15, 30, 60];
+    if (parsedIntervals.length === 0) {
+      setOverdueIntervals('15, 30, 60');
+    }
     updateReminderSchedule(book.id, {
       beforeDueDays: 3,
       onDueDate: true,
-      overdueIntervals: parsedIntervals.length ? parsedIntervals : [15, 30, 60],
+      overdueIntervals: finalIntervals,
       smsFallback,
     });
     setSaved(true);
@@ -415,10 +420,27 @@ function SettingsForm({ book }: { book: Book }) {
   );
 }
 
+function subscribePersist(cb: () => void) {
+  if (!useUdhaarStore.persist) return () => {};
+  return useUdhaarStore.persist.onFinishHydration(cb);
+}
+
+function getPersistDone() {
+  return useUdhaarStore.persist ? useUdhaarStore.persist.hasHydrated() : true;
+}
+
 export default function SettingsPage() {
-  const { books, activeBookId } = useUdhaarStore();
+  const hasHydrated = useSyncExternalStore(subscribePersist, getPersistDone, () => false);
+  const { books, activeBookId, hydrateFromServer } = useUdhaarStore();
+  useEffect(() => {
+    hydrateFromServer();
+  }, [hydrateFromServer]);
   const book = books.find((b) => b.id === activeBookId) ?? books[0];
-  const formKey = `${book.id}:${book.defaultPolicy.interestEnabled}:${book.defaultPolicy.graceValue}:${book.defaultPolicy.graceUnit}:${book.defaultPolicy.ratePercent}:${book.defaultPolicy.ratePeriod}:${book.defaultPolicy.interestType}:${book.upiId}`;
+  const scheduleIntervals =
+    book.reminderSchedule?.overdueIntervals?.length
+      ? book.reminderSchedule.overdueIntervals.join(',')
+      : '15,30,60';
+  const formKey = `${book.id}:${book.defaultPolicy.interestEnabled}:${book.defaultPolicy.graceValue}:${book.defaultPolicy.graceUnit}:${book.defaultPolicy.ratePercent}:${book.defaultPolicy.ratePeriod}:${book.defaultPolicy.interestType}:${book.upiId}:${scheduleIntervals}:${book.reminderSchedule?.smsFallback ?? true}`;
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
@@ -428,7 +450,11 @@ export default function SettingsPage() {
       </header>
 
       <InstallPromptBanner alwaysShowInSettings />
-      <SettingsForm key={formKey} book={book} />
+      {hasHydrated ? (
+        <SettingsForm key={formKey} book={book} />
+      ) : (
+        <div className="p-6 text-center text-xs text-slate-500">Settings load ho rahi hain...</div>
+      )}
 
       <BottomNav />
     </div>
