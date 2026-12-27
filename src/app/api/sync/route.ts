@@ -92,16 +92,19 @@ export async function GET(req: Request) {
       books = inserted ?? [];
     }
 
-    return NextResponse.json({
-      books: books.map((b: Record<string, unknown>) => ({
-        ...b,
-        upi_id: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
-      })),
-      parties: partiesRes.data ?? [],
-      transactions: txRes.data ?? [],
-      adjustments: adjRes.data ?? [],
-      auditLogs: auditRes.data ?? [],
-    });
+    return NextResponse.json(
+      {
+        books: books.map((b: Record<string, unknown>) => ({
+          ...b,
+          upi_id: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
+        })),
+        parties: partiesRes.data ?? [],
+        transactions: txRes.data ?? [],
+        adjustments: adjRes.data ?? [],
+        auditLogs: auditRes.data ?? [],
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Sync failed';
     return NextResponse.json({ error: message }, { status: 500 });

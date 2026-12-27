@@ -511,7 +511,12 @@ function ReportsContent() {
                         )}
                       </div>
                       <div className="text-xs text-slate-500">
-                        {party.phone} • {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'On time'}
+                        {party.phone} •{' '}
+                        {trust.overdueDays > 0
+                          ? `${trust.overdueDays}d overdue`
+                          : balance.isOverdue
+                          ? `${trust.pendingDays}d pending (Overdue)`
+                          : 'On time'}
                       </div>
                     </div>
                     <div className="flex items-center gap-2.5">

@@ -262,7 +262,7 @@ interface UdhaarState {
   setModalOpen: (open: boolean) => void;
   setMessageSettings: (settings: { autoSendMessage: boolean; messageChannel: MessageChannel }) => void;
   setPartySortBy: (sort: PartySortBy) => void;
-  hydrateFromServer: () => Promise<void>;
+  hydrateFromServer: (force?: boolean) => Promise<void>;
   syncNow: () => Promise<void>;
   setActiveBook: (bookId: string) => void;
   setRole: (role: UserRole) => void;
@@ -346,6 +346,7 @@ type QueuedSyncItem = { type: string; payload: unknown; audit?: unknown };
 
 let isFlushingQueue = false;
 let isHydrating = false;
+let lastHydrateSuccessAt = 0;
 const inFlightSyncPromises = new Set<Promise<void>>();
 
 export function readOfflineQueue(): QueuedSyncItem[] {
@@ -391,7 +392,7 @@ async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?
     return { ok: false, error: 'Internet band hai (Offline)' };
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
+  const timer = setTimeout(() => controller.abort(), 4500);
   try {
     const res = await fetch('/api/sync', {
       method: 'POST',
@@ -524,11 +525,14 @@ export const useUdhaarStore = create<UdhaarState>()(
       setPartySortBy: (partySortBy) => set({ partySortBy }),
 
       syncNow: async () => {
-        await get().hydrateFromServer();
+        await get().hydrateFromServer(true);
       },
 
-      hydrateFromServer: async () => {
+      hydrateFromServer: async (force = false) => {
         if (isHydrating) return;
+        if (!force && get().isHydrated && Date.now() - lastHydrateSuccessAt < 20_000) {
+          return;
+        }
         const currentPending = readOfflineQueue().length;
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           set({
@@ -564,7 +568,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           }
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 5000);
+          const timer = setTimeout(() => controller.abort(), 4500);
           let res: Response;
           try {
             res = await fetch('/api/sync?light=1', { signal: controller.signal });
@@ -588,7 +592,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             });
             return;
           }
-          let data = await res.json();
+          const data = await res.json();
           if (!data.books?.length) {
             set({
               isHydrated: true,
@@ -615,7 +619,6 @@ export const useUdhaarStore = create<UdhaarState>()(
           const localParties = get().parties;
           const localTransactions = get().transactions;
           const partyIdRemap = new Map<string, string>();
-          let uploadedMissing = false;
           let reconcileError: string | null = null;
 
           // Normalize & upload any unsynced local parties (excluding purged ones)
@@ -640,6 +643,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             set({ parties: remappedLocalParties, transactions: remappedLocalTxs });
           }
 
+          const uploadedParties: Party[] = [];
           const missingParties = remappedLocalParties.filter(
             (p) => !serverPartyIds.has(p.id) && !purgedPartySet.has(p.id)
           );
@@ -658,11 +662,12 @@ export const useUdhaarStore = create<UdhaarState>()(
                 reconcileError = result.error ?? 'Party sync failed';
                 enqueueSyncItem({ type: 'ADD_PARTY', payload: { ...p, bookId: primaryBookId } }, reconcileError);
               } else {
-                uploadedMissing = true;
+                uploadedParties.push({ ...p, bookId: primaryBookId });
               }
             }
           }
 
+          const uploadedTxs: Transaction[] = [];
           const missingTxs = remappedLocalTxs.filter(
             (tx) => !serverTxIds.has(tx.id) && !purgedTxSet.has(tx.id) && !purgedPartySet.has(tx.partyId)
           );
@@ -681,7 +686,7 @@ export const useUdhaarStore = create<UdhaarState>()(
                 reconcileError = result.error ?? 'Entry sync failed';
                 enqueueSyncItem({ type: 'ADD_TRANSACTION', payload: { ...tx, bookId: primaryBookId } }, reconcileError);
               } else {
-                uploadedMissing = true;
+                uploadedTxs.push({ ...tx, bookId: primaryBookId });
               }
             }
           }
@@ -694,13 +699,6 @@ export const useUdhaarStore = create<UdhaarState>()(
               pendingSyncCount: readOfflineQueue().length,
             });
             return;
-          }
-
-          if (uploadedMissing) {
-            res = await fetch('/api/sync?light=1');
-            if (res.ok) {
-              data = await res.json();
-            }
           }
 
           const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));
@@ -827,11 +825,27 @@ export const useUdhaarStore = create<UdhaarState>()(
             ? currentActive
             : books[0].id;
 
+          const finalParties =
+            uploadedParties.length > 0
+              ? [
+                  ...parties,
+                  ...uploadedParties.filter((up) => !parties.some((sp) => sp.id === up.id)),
+                ]
+              : parties;
+          const finalTransactions =
+            uploadedTxs.length > 0
+              ? [
+                  ...uploadedTxs.filter((ut) => !transactions.some((st) => st.id === ut.id)),
+                  ...transactions,
+                ]
+              : transactions;
+
+          lastHydrateSuccessAt = Date.now();
           set({
             books,
             activeBookId: nextActiveBookId,
-            parties,
-            transactions,
+            parties: finalParties,
+            transactions: finalTransactions,
             adjustments,
             isHydrated: true,
             syncStatus: 'connected',

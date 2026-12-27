@@ -259,7 +259,11 @@ function DefaultersContent() {
                       <div className="text-xs font-bold text-slate-900 truncate">{party.name}</div>
                       <div className="text-[10px] text-rose-600 font-medium">
                         {formatRupees(balance.totalDuePaise)} •{' '}
-                        {trust.overdueDays > 0 ? `${trust.overdueDays}d overdue` : 'Due / Promise aaj'}
+                        {trust.overdueDays > 0
+                          ? `${trust.overdueDays}d overdue`
+                          : trust.pendingDays >= 16
+                          ? `${trust.pendingDays}d pending (Overdue)`
+                          : 'Due / Promise aaj'}
                       </div>
                     </Link>
                     {party.phone && (

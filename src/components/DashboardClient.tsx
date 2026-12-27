@@ -58,11 +58,11 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
-    const maxWaitMs = useUdhaarStore.getState().parties.length > 0 ? 1500 : 2000;
+    const maxWaitMs = useUdhaarStore.getState().parties.length > 0 ? 0 : 1500;
     const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), maxWaitMs);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
-      hydrateFromServer();
+      hydrateFromServer(true);
     };
     const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
     window.addEventListener('online', onOnline);
@@ -111,9 +111,9 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Wait briefly for initial online server sync so stale/archived totals or Rs 0 don't flash,
-  // with a 3s timeout safety net so Home never gets stuck on loading
-  const showInitialLoading = !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
+  // Render cached parties immediately (0ms) when present; only show loading skeleton on empty initial load up to 1.5s
+  const showInitialLoading =
+    parties.length === 0 && !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
