@@ -4,7 +4,7 @@ import { usePathname } from 'next/navigation';
 
 export function GloduButton() {
   const pathname = usePathname();
-  if (pathname?.startsWith('/c/')) return null;
+  if (pathname?.startsWith('/c/') || pathname === '/settings') return null;
 
   return (
     <a

@@ -8,9 +8,10 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
 }
 
-export function InstallPromptBanner() {
+export function InstallPromptBanner({ alwaysShowInSettings = false }: { alwaysShowInSettings?: boolean }) {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isIOS, setIsIOS] = useState(false);
+  const [isInstalled, setIsInstalled] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
@@ -22,7 +23,10 @@ export function InstallPromptBanner() {
       window.matchMedia('(display-mode: standalone)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
 
-    if (isStandalone) return;
+    if (isStandalone) {
+      setIsInstalled(true);
+      return;
+    }
 
     const ua = window.navigator.userAgent.toLowerCase();
     if (/iphone|ipad|ipod/.test(ua)) {
@@ -37,7 +41,7 @@ export function InstallPromptBanner() {
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  if (dismissed || (!deferredPrompt && !isIOS)) return null;
+  if (!alwaysShowInSettings && (dismissed || (!deferredPrompt && !isIOS) || isInstalled)) return null;
 
   const handleAndroidInstall = async () => {
     if (!deferredPrompt) return;
@@ -53,8 +57,12 @@ export function InstallPromptBanner() {
       <div className="flex items-center gap-2.5 min-w-0">
         <img src="/logo.jpg" alt="UdhaarBook" className="h-8 w-8 rounded-lg object-cover shrink-0" />
         <div className="min-w-0">
-          <div className="text-xs font-bold truncate">UdhaarBook App Install Karein</div>
-          {isIOS ? (
+          <div className="text-xs font-bold truncate">
+            {isInstalled ? 'App Installed Hai ✓' : 'App Install Karo'}
+          </div>
+          {isInstalled ? (
+            <div className="text-[11px] text-emerald-300">UdhaarBook aapke phone par installed hai</div>
+          ) : isIOS ? (
             <div className="text-[11px] text-slate-300 flex items-center gap-1">
               <span>Tap</span>
               <Share className="h-3 w-3 inline" />

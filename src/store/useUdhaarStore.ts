@@ -330,7 +330,10 @@ export const useUdhaarStore = create<UdhaarState>()(
           await flushOfflineQueue();
           const res = await fetch('/api/sync');
           if (!res.ok) {
-            set({ syncStatus: 'offline', isHydrated: true });
+            set({
+              syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+              isHydrated: true,
+            });
             return;
           }
       const data = await res.json();
@@ -412,7 +415,10 @@ export const useUdhaarStore = create<UdhaarState>()(
         lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       });
     } catch {
-      set({ isHydrated: true, syncStatus: 'offline' });
+      set({
+        isHydrated: true,
+        syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+      });
     }
   },
 

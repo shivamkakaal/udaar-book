@@ -62,7 +62,7 @@ export default function SettingsPage() {
         <p className="text-xs text-teal-100 mt-0.5">{book.name}</p>
       </header>
 
-      <InstallPromptBanner />
+      <InstallPromptBanner alwaysShowInSettings />
 
       <form onSubmit={handleSave} className="p-4 space-y-4">
         <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
