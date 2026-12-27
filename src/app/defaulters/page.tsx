@@ -1,10 +1,10 @@
 'use client';
 
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Phone, MessageCircle, AlertTriangle, Clock, CalendarCheck } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST } from '@/lib/format';
+import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST, resolveUpiId } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from '@/components/BottomNav';
@@ -12,11 +12,15 @@ import { BottomNav } from '@/components/BottomNav';
 type BucketFilter = 'all' | '0-15' | '16-30' | '31-60' | '60+';
 
 function DefaultersContent() {
-  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder, setPromiseDate } = useUdhaarStore();
+  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder, setPromiseDate, hydrateFromServer } = useUdhaarStore();
+  useEffect(() => {
+    hydrateFromServer();
+  }, [hydrateFromServer]);
   const [sortBy, setSortBy] = useState<'oldest_pending' | 'highest_amount' | 'no_payment_days'>('oldest_pending');
   const [bucketFilter, setBucketFilter] = useState<BucketFilter>('all');
 
   const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+  const effectiveUpiId = resolveUpiId(activeBook?.upiId);
 
   const allPendingCustomers = useMemo(() => {
     return parties
@@ -202,6 +206,7 @@ function DefaultersContent() {
                 language: party.messageLanguage ?? 'hinglish',
                 partyName: party.name,
                 balancePaise: balance.totalDuePaise,
+                upiId: effectiveUpiId,
               });
               return (
                 <div
@@ -248,6 +253,7 @@ function DefaultersContent() {
                   language: party.messageLanguage ?? 'hinglish',
                   partyName: party.name,
                   balancePaise: balance.totalDuePaise,
+                  upiId: effectiveUpiId,
                 });
                 return (
                   <div
@@ -299,6 +305,7 @@ function DefaultersContent() {
                 language: party.messageLanguage ?? 'hinglish',
                 partyName: party.name,
                 balancePaise: balance.totalDuePaise,
+                upiId: effectiveUpiId,
               });
               const dotColor =
                 trust.signalColor === 'green'

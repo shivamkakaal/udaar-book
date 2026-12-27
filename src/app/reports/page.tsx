@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   TrendingUp,
@@ -18,6 +18,7 @@ import {
   buildReminderMessage,
   todayIST,
   SHOP_DISPLAY_NAME,
+  resolveUpiId,
 } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
@@ -36,7 +37,12 @@ function triggerDownload(blob: Blob, filename: string) {
 }
 
 function ReportsContent() {
-  const { parties, transactions, cashbookEntries, activeBookId, getPartyBalance } = useUdhaarStore();
+  const { parties, books, transactions, cashbookEntries, activeBookId, getPartyBalance, hydrateFromServer } = useUdhaarStore();
+  useEffect(() => {
+    hydrateFromServer();
+  }, [hydrateFromServer]);
+  const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+  const effectiveUpiId = resolveUpiId(activeBook?.upiId);
 
   const [reportTab, setReportTab] = useState<'transactions' | 'cashbook'>('transactions');
   const [period, setPeriod] = useState<'last_30' | 'this_month' | 'last_month' | 'custom'>('last_30');
@@ -489,6 +495,7 @@ function ReportsContent() {
                   language: party.messageLanguage ?? 'hinglish',
                   partyName: party.name,
                   balancePaise: balance.totalDuePaise,
+                  upiId: effectiveUpiId,
                 });
                 return (
                   <div

@@ -4,9 +4,16 @@ export type MessageLanguage = 'english' | 'hindi' | 'hinglish';
 export type MessageChannel = 'whatsapp' | 'sms';
 
 export const SHOP_DISPLAY_NAME = 'Kathua Fresh';
+export const DEFAULT_UPI_ID = '7006506721@jkb';
 export const SHOP_WEBSITE_URL = 'https://premiumstorekathua.shop';
 export const MESSAGE_FOOTER = `Order ke liye: ${SHOP_WEBSITE_URL} - ${SHOP_DISPLAY_NAME}`;
 export const MESSAGE_FOOTER_EN = `Order here: ${SHOP_WEBSITE_URL} - ${SHOP_DISPLAY_NAME}`;
+
+export function resolveUpiId(raw?: string | null): string {
+  const clean = (raw ?? '').trim();
+  if (!clean || clean === 'shivam@upi') return DEFAULT_UPI_ID;
+  return clean;
+}
 
 export function formatRupees(paise: number): string {
   const isNeg = paise < 0;
@@ -85,9 +92,11 @@ export function buildReminderMessage(params: {
   language?: MessageLanguage;
   partyName: string;
   balancePaise: number;
+  upiId?: string;
 }): string {
-  const { language = 'hinglish', partyName, balancePaise } = params;
+  const { language = 'hinglish', partyName, balancePaise, upiId } = params;
   const bal = formatRupees(Math.max(0, balancePaise));
+  const resolvedUpi = resolveUpiId(upiId);
 
   if (balancePaise <= 0) {
     if (language === 'english') return `Your account is now clear. Thank you! ${MESSAGE_FOOTER_EN}`;
@@ -96,12 +105,12 @@ export function buildReminderMessage(params: {
   }
 
   if (language === 'english') {
-    return `Hello ${partyName}, you have a pending balance of ${bal}. Please make the payment soon. ${MESSAGE_FOOTER_EN}`;
+    return `Hello ${partyName}, you have a pending balance of ${bal}. Please pay on UPI ID: ${resolvedUpi} soon. ${MESSAGE_FOOTER_EN}`;
   }
   if (language === 'hindi') {
-    return `नमस्ते ${partyName} जी, आपके खाते में ${bal} बाकी है। कृपया जल्द भुगतान कर दें। ${MESSAGE_FOOTER}`;
+    return `नमस्ते ${partyName} जी, आपके खाते में ${bal} बाकी है। कृपया जल्द UPI ID: ${resolvedUpi} पर भुगतान कर दें। ${MESSAGE_FOOTER}`;
   }
-  return `Namaste ${partyName} ji, aapke khate mein ${bal} baaki hai. Kripya jald payment kar dein. ${MESSAGE_FOOTER}`;
+  return `Namaste ${partyName} ji, aapke khate mein ${bal} baaki hai. Kripya jald UPI ID: ${resolvedUpi} par payment kar dein. ${MESSAGE_FOOTER}`;
 }
 
 export function buildWhatsAppReceiptText(params: {
@@ -153,14 +162,15 @@ export function buildSmsUrl(phone: string, text: string): string {
 }
 
 export function buildUpiDeepLink(params: {
-  upiId: string;
+  upiId?: string;
   shopName?: string;
   amountPaise: number;
   note?: string;
 }): string {
   const { upiId, shopName = SHOP_DISPLAY_NAME, amountPaise, note } = params;
+  const resolvedUpi = resolveUpiId(upiId);
   const query = new URLSearchParams({
-    pa: upiId,
+    pa: resolvedUpi,
     pn: shopName,
     cu: 'INR',
     tn: note || `Udhaar payment - ${shopName}`,

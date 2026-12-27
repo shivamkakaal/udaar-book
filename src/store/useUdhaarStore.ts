@@ -10,7 +10,7 @@ import {
   PaymentEvent,
   WaiverEvent,
 } from '@/lib/interest/types';
-import { todayIST, MessageLanguage, MessageChannel } from '@/lib/format';
+import { todayIST, MessageLanguage, MessageChannel, DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
 export type PartySortBy = 'recent' | 'highest' | 'least' | 'name' | 'oldest';
@@ -166,7 +166,7 @@ const INITIAL_BOOKS: Book[] = [
     id: 'book-pgs',
     name: 'Premium General Store',
     shopName: 'Premium General Store, Kathua',
-    upiId: 'shivam@upi',
+    upiId: DEFAULT_UPI_ID,
     phone: '9876543210',
     defaultPolicy: DEFAULT_POLICY,
     managerWaiverLimitPaise: 500_00,
@@ -705,7 +705,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               id,
               name: String(b.name),
               shopName: String(b.shop_name),
-              upiId: String(b.upi_id ?? 'shivam@upi'),
+              upiId: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
               phone: String(b.phone ?? ''),
               defaultPolicy: Object.keys(cleanPolicy).length
                 ? ({ ...DEFAULT_POLICY, ...cleanPolicy } as InterestPolicySnapshot)
@@ -1571,7 +1571,12 @@ export const useUdhaarStore = create<UdhaarState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (state) {
+          const fixedBooks = state.books.map((b) => ({
+            ...b,
+            upiId: resolveUpiId(b.upiId),
+          }));
           useUdhaarStore.setState({
+            books: fixedBooks,
             pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
           });
         }

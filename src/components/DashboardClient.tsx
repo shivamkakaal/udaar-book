@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useUdhaarStore, PartySortBy } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, todayIST } from '@/lib/format';
+import { formatRupees, formatDateIN, todayIST, DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from './BottomNav';
@@ -113,7 +113,7 @@ export function DashboardClient() {
   // Add book form state
   const [bookName, setBookName] = useState('');
   const [bookShopName, setBookShopName] = useState('');
-  const [bookUpi, setBookUpi] = useState(activeBook.upiId || 'shivam@upi');
+  const [bookUpi, setBookUpi] = useState(resolveUpiId(activeBook.upiId));
   const [bookPhone, setBookPhone] = useState(activeBook.phone || '');
 
   const bookParties = useMemo(
@@ -238,7 +238,7 @@ export function DashboardClient() {
     addBook({
       name: bookName.trim(),
       shopName: bookShopName.trim() || bookName.trim(),
-      upiId: bookUpi.trim() || 'shivam@upi',
+      upiId: resolveUpiId(bookUpi),
       phone: bookPhone.trim(),
       defaultPolicy: activeBook.defaultPolicy,
       managerWaiverLimitPaise: activeBook.managerWaiverLimitPaise,
@@ -282,7 +282,7 @@ export function DashboardClient() {
                 value={activeBook.id}
                 onChange={(e) => {
                   if (e.target.value === '__add_new__') {
-                    setBookUpi(activeBook.upiId || 'shivam@upi');
+                    setBookUpi(resolveUpiId(activeBook.upiId));
                     setBookPhone(activeBook.phone || '');
                     setShowAddBook(true);
                   } else {
@@ -351,42 +351,40 @@ export function DashboardClient() {
           </div>
         )}
 
-        {/* You'll Get & You'll Give Totals */}
+        {/* Paise Lene Hain / Paise Dene Hain Totals - Big Papa-friendly cards */}
         <div className="grid grid-cols-2 gap-3">
-          <div className="bg-rose-50/70 border border-rose-100 rounded-2xl p-3.5">
-            <div className="flex items-center gap-1 text-xs font-semibold text-rose-600 mb-1">
-              <ArrowDownLeft className="h-3.5 w-3.5" />
-              <span>You&apos;ll Get</span>
+          <div className="bg-rose-50/80 border border-rose-200 rounded-2xl p-3.5">
+            <div className="flex items-center gap-1 text-xs font-bold text-rose-700 mb-1">
+              <ArrowDownLeft className="h-4 w-4 shrink-0" />
+              <span>Paise Lene Hain</span>
             </div>
             {showInitialLoading ? (
-              <div className="h-7 w-24 rounded-lg bg-rose-200/60 animate-pulse" />
+              <div className="h-8 w-24 rounded-lg bg-rose-200/60 animate-pulse" />
             ) : (
-              <div className="text-xl font-extrabold text-rose-700 tracking-tight">
+              <div className="text-2xl font-extrabold text-rose-700 tracking-tight">
                 {formatRupees(totals.milega)}
               </div>
             )}
-            {!showInitialLoading && totals.totalInterest > 0 && (
-              <div className="text-[11px] text-rose-600/80 mt-0.5 font-medium">
-                +{formatRupees(totals.totalInterest)} byaaj
-              </div>
-            )}
+            <div className="text-[11px] text-rose-700/80 mt-0.5 font-semibold">
+              Baaki Balance{!showInitialLoading && totals.totalInterest > 0 ? ` (+${formatRupees(totals.totalInterest)} byaaj)` : ''}
+            </div>
           </div>
 
-          <div className="bg-emerald-50/70 border border-emerald-100 rounded-2xl p-3.5">
-            <div className="flex items-center gap-1 text-xs font-semibold text-emerald-600 mb-1">
-              <ArrowUpRight className="h-3.5 w-3.5" />
-              <span>You&apos;ll Give</span>
+          <div className="bg-emerald-50/80 border border-emerald-200 rounded-2xl p-3.5">
+            <div className="flex items-center gap-1 text-xs font-bold text-emerald-700 mb-1">
+              <ArrowUpRight className="h-4 w-4 shrink-0" />
+              <span>Paise Dene Hain</span>
             </div>
             {showInitialLoading ? (
-              <div className="h-7 w-24 rounded-lg bg-emerald-200/60 animate-pulse" />
+              <div className="h-8 w-24 rounded-lg bg-emerald-200/60 animate-pulse" />
             ) : (
-              <div className="text-xl font-extrabold text-emerald-700 tracking-tight">
+              <div className="text-2xl font-extrabold text-emerald-700 tracking-tight">
                 {formatRupees(totals.denaHai)}
               </div>
             )}
             {!showInitialLoading && (
-              <div className="text-[11px] text-emerald-700/80 mt-0.5 font-medium">
-                Overdue: {totals.overdueCount} parties
+              <div className="text-[11px] text-emerald-800/80 mt-0.5 font-semibold">
+                You&apos;ll Give • Overdue: {totals.overdueCount}
               </div>
             )}
           </div>
@@ -404,8 +402,8 @@ export function DashboardClient() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Naam ya phone number search karein..."
-              className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+              placeholder="Customer ka naam ya number likhein..."
+              className="w-full pl-10 pr-3 py-3 bg-white border border-slate-200 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-teal-500"
             />
           </div>
           <div className="relative flex items-center bg-white border border-slate-200 rounded-xl px-2">
@@ -428,10 +426,10 @@ export function DashboardClient() {
         <div className="flex flex-wrap gap-1.5 pb-1">
           {(
             [
-              { id: 'all', label: 'All' },
-              { id: 'you_get', label: "You'll Get" },
-              { id: 'you_give', label: "You'll Give" },
-              { id: 'settled', label: 'Settled' },
+              { id: 'all', label: 'Sabhi' },
+              { id: 'you_get', label: 'Paise Lene' },
+              { id: 'you_give', label: 'Paise Dene' },
+              { id: 'settled', label: 'Clear' },
               { id: 'overdue', label: `Overdue (${totals.overdueCount})` },
               { id: 'archived', label: 'Archived' },
             ] as const
@@ -476,7 +474,7 @@ export function DashboardClient() {
               <Link
                 key={party.id}
                 href={`/party/${party.id}`}
-                className={`flex items-center justify-between p-3.5 rounded-xl border transition-colors ${
+                className={`flex items-center justify-between p-4 rounded-xl border transition-colors ${
                   balance.isOverdue
                     ? 'bg-rose-50/40 border-rose-200 hover:border-rose-300'
                     : 'bg-white border-slate-200 hover:border-teal-300'
@@ -485,22 +483,22 @@ export function DashboardClient() {
                 <div className="min-w-0 flex-1 pr-3">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`h-2.5 w-2.5 rounded-full shrink-0 ${signalDot}`}
+                      className={`h-3 w-3 rounded-full shrink-0 ${signalDot}`}
                       title={party.type === 'customer' ? trust.signalTitle : 'Supplier'}
                     />
                     <span
-                      className={`font-semibold text-sm truncate ${
+                      className={`font-bold text-base truncate ${
                         balance.isOverdue ? 'text-rose-700' : 'text-slate-900'
                       }`}
                     >
                       {party.name}
                     </span>
                     {balance.isOverdue && (
-                      <AlertTriangle className="h-3.5 w-3.5 text-rose-600 shrink-0" />
+                      <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
                     )}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5 pl-4">
-                    {latestActivity !== '1970-01-01' ? formatDateIN(latestActivity) : 'New'}
+                  <div className="text-xs text-slate-500 mt-1 pl-5">
+                    {latestActivity !== '1970-01-01' ? formatDateIN(latestActivity) : 'Naya'}
                     {' • '}
                     {party.type === 'customer' ? 'Customer' : 'Supplier'}
                   </div>
@@ -509,7 +507,7 @@ export function DashboardClient() {
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="text-right">
                     <div
-                      className={`font-bold text-sm ${
+                      className={`font-extrabold text-base ${
                         balance.totalDuePaise === 0
                           ? 'text-slate-500'
                           : party.type === 'customer'
@@ -519,13 +517,20 @@ export function DashboardClient() {
                     >
                       {formatRupees(balance.totalDuePaise)}
                     </div>
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      {balance.totalDuePaise === 0
+                        ? 'Clear'
+                        : party.type === 'customer'
+                        ? 'Baaki Balance'
+                        : 'Dena Hai'}
+                    </div>
                     {balance.interestPaise > 0 && (
-                      <div className="text-[10px] text-amber-700 font-medium">
+                      <div className="text-[10px] text-amber-700 font-semibold">
                         +{formatRupees(balance.interestPaise)} byaaj
                       </div>
                     )}
                   </div>
-                  <ChevronRight className="h-4 w-4 text-slate-400" />
+                  <ChevronRight className="h-5 w-5 text-slate-400" />
                 </div>
               </Link>
             );
@@ -581,15 +586,16 @@ export function DashboardClient() {
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">UPI ID</label>
-                  <input
-                    type="text"
-                    value={bookUpi}
-                    onChange={(e) => setBookUpi(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">UPI ID</label>
+                <input
+                  type="text"
+                  value={bookUpi}
+                  onChange={(e) => setBookUpi(e.target.value)}
+                  placeholder={DEFAULT_UPI_ID}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
                   <input

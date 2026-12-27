@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -35,7 +36,7 @@ async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<st
     .insert({
       name: 'Premium General Store',
       shop_name: 'Premium General Store, Kathua',
-      upi_id: 'shivam@upi',
+      upi_id: DEFAULT_UPI_ID,
       phone: '9876543210',
     })
     .select('id')
@@ -66,7 +67,7 @@ export async function GET() {
         .insert({
           name: 'Premium General Store',
           shop_name: 'Premium General Store, Kathua',
-          upi_id: 'shivam@upi',
+          upi_id: DEFAULT_UPI_ID,
           phone: '9876543210',
         })
         .select('*');
@@ -75,7 +76,10 @@ export async function GET() {
     }
 
     return NextResponse.json({
-      books,
+      books: books.map((b: Record<string, unknown>) => ({
+        ...b,
+        upi_id: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
+      })),
       parties: partiesRes.data ?? [],
       transactions: txRes.data ?? [],
       adjustments: adjRes.data ?? [],
@@ -116,7 +120,7 @@ export async function POST(req: Request) {
             ...(bookUuid ? { id: bookUuid } : {}),
             name: payload?.name || 'New Book',
             shop_name: payload?.shopName || payload?.name || 'New Book',
-            upi_id: payload?.upiId || null,
+            upi_id: resolveUpiId(payload?.upiId),
             phone: payload?.phone || null,
             default_policy: payload?.defaultPolicy ?? undefined,
             manager_waiver_limit_paise: payload?.managerWaiverLimitPaise ?? 50000,

@@ -4,6 +4,7 @@ import { useState, useEffect, useSyncExternalStore } from 'react';
 import { CheckCircle2, Download, Upload, LogOut, Trash2 } from 'lucide-react';
 import { useUdhaarStore, Book } from '@/store/useUdhaarStore';
 import { createClient } from '@/lib/supabase/client';
+import { DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
 import { BottomNav } from '@/components/BottomNav';
 import { InstallPromptBanner } from '@/components/InstallPromptBanner';
 
@@ -29,7 +30,7 @@ function SettingsForm({ book }: { book: Book }) {
   const [ratePercent, setRatePercent] = useState(String(book.defaultPolicy.ratePercent));
   const [ratePeriod, setRatePeriod] = useState<'monthly' | 'yearly'>(book.defaultPolicy.ratePeriod);
   const [interestType, setInterestType] = useState<'simple' | 'compound'>(book.defaultPolicy.interestType);
-  const [upiId, setUpiId] = useState(book.upiId);
+  const [upiId, setUpiId] = useState(resolveUpiId(book.upiId));
   const [overdueIntervals, setOverdueIntervals] = useState(() => {
     const arr = book.reminderSchedule?.overdueIntervals;
     return Array.isArray(arr) && arr.length > 0 ? arr.join(', ') : '15, 30, 60';
@@ -52,7 +53,7 @@ function SettingsForm({ book }: { book: Book }) {
         ratePeriod,
         interestType,
       },
-      upiId.trim()
+      upiId.trim() || DEFAULT_UPI_ID
     );
     const parsedIntervals = overdueIntervals
       .split(',')
@@ -206,9 +207,12 @@ function SettingsForm({ book }: { book: Book }) {
             type="text"
             value={upiId}
             onChange={(e) => setUpiId(e.target.value)}
-            placeholder="shop@upi"
-            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
+            placeholder={DEFAULT_UPI_ID}
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-medium"
           />
+          <p className="text-[11px] text-slate-500 mt-1">
+            Default: <span className="font-mono font-semibold">{DEFAULT_UPI_ID}</span> (Request Money, QR Code aur Reminder mein dikhta hai)
+          </p>
         </div>
       </div>
 

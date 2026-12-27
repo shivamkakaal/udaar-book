@@ -4,7 +4,7 @@ import { Suspense } from 'react';
 import { useParams } from 'next/navigation';
 import { IndianRupee, ShieldCheck, Calendar, Store } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildUpiDeepLink } from '@/lib/format';
+import { formatRupees, formatDateIN, buildUpiDeepLink, resolveUpiId } from '@/lib/format';
 
 function CustomerPublicViewContent() {
   const { token } = useParams<{ token: string }>();
@@ -32,7 +32,7 @@ function CustomerPublicViewContent() {
     .sort((a, b) => b.entryDate.localeCompare(a.entryDate));
 
   const upiLink = buildUpiDeepLink({
-    upiId: book.upiId,
+    upiId: resolveUpiId(book.upiId),
     shopName: book.shopName,
     amountPaise: balance.totalDuePaise,
     note: `Udhaar - ${party.name}`,
