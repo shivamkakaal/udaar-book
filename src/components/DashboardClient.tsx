@@ -38,10 +38,17 @@ export function DashboardClient() {
     hydrateFromServer,
     syncStatus,
     lastSyncAt,
+    pendingSyncCount,
+    setModalOpen,
     logReminder,
   } = useUdhaarStore();
 
   useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      useUdhaarStore.setState({
+        syncStatus: navigator.onLine ? 'connected' : 'offline',
+      });
+    }
     hydrateFromServer();
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'connected' });
@@ -59,6 +66,11 @@ export function DashboardClient() {
   const [search, setSearch] = useState('');
   const [tab, setTab] = useState<'all' | 'customer' | 'supplier' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
+
+  useEffect(() => {
+    setModalOpen(showAddParty);
+    return () => setModalOpen(false);
+  }, [showAddParty, setModalOpen]);
 
   const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
 
@@ -188,7 +200,13 @@ export function DashboardClient() {
               }`}
             >
               {syncStatus !== 'offline' ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
-              {syncStatus !== 'offline' ? (lastSyncAt ? `Synced ${lastSyncAt}` : 'Online') : 'Offline'}
+              {syncStatus !== 'offline' ? (
+                lastSyncAt ? `Synced ${lastSyncAt}` : 'Online'
+              ) : pendingSyncCount > 0 ? (
+                `Offline (${pendingSyncCount})`
+              ) : (
+                'Offline'
+              )}
             </span>
           </div>
         </div>

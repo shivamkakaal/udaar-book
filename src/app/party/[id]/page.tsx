@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState, useMemo } from 'react';
+import { Suspense, useState, useMemo, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -50,6 +50,10 @@ function PartyLedgerContent() {
     logReminder,
     addWaiver,
     setPromiseDate,
+    setModalOpen,
+    hydrateFromServer,
+    syncStatus,
+    pendingSyncCount,
   } = useUdhaarStore();
 
   const party = parties.find((p) => p.id === id);
@@ -88,6 +92,34 @@ function PartyLedgerContent() {
   const [deletePartyConfirm, setDeletePartyConfirm] = useState(false);
 
   const [lastReceiptUrl, setLastReceiptUrl] = useState<string | null>(null);
+
+  const isAnyModalOpen = Boolean(
+    entryModal || waiverModal || editingTxId || voidingTxId || deletingTxId || editPartyModal
+  );
+
+  useEffect(() => {
+    setModalOpen(isAnyModalOpen);
+    return () => setModalOpen(false);
+  }, [isAnyModalOpen, setModalOpen]);
+
+  useEffect(() => {
+    if (typeof navigator !== 'undefined') {
+      useUdhaarStore.setState({
+        syncStatus: navigator.onLine ? 'connected' : 'offline',
+      });
+    }
+    const onOnline = () => {
+      useUdhaarStore.setState({ syncStatus: 'connected' });
+      hydrateFromServer();
+    };
+    const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [hydrateFromServer]);
 
   const balance = useMemo(
     () => (party ? getPartyBalance(party.id) : null),
@@ -215,7 +247,14 @@ function PartyLedgerContent() {
             </Link>
             <div>
               <h1 className="font-bold text-base leading-tight">{party.name}</h1>
-              <p className="text-xs text-teal-100">{party.phone}</p>
+              <p className="text-xs text-teal-100">
+                {party.phone}
+                {syncStatus === 'offline' && (
+                  <span className="ml-2 inline-block px-1.5 py-0.5 rounded bg-amber-400/90 text-slate-900 text-[10px] font-bold">
+                    Offline{pendingSyncCount > 0 ? ` (${pendingSyncCount})` : ''}
+                  </span>
+                )}
+              </p>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -499,7 +538,7 @@ function PartyLedgerContent() {
       {/* Add Entry Modal (S6) */}
       {entryModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-bold text-slate-900">
                 {entryModal === 'gave' ? 'Maine Diya (Udhaar)' : 'Maine Liya (Payment)'}
@@ -665,91 +704,6 @@ function PartyLedgerContent() {
                     placeholder="Owner override reason likhein..."
                     className="w-full px-2.5 py-1.5 border border-rose-300 rounded-lg text-xs bg-white"
                   />
-                </div>
-              )}
-
-              <div>
-                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
-                  <Camera className="h-4 w-4 text-teal-700" />
-                  <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Kachcha Bill Scan / Photo Khinchein'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = () => setBillPhotoUrl(reader.result as string);
-                      reader.readAsDataURL(file);
-                    }}
-                  />
-                </label>
-                {billPhotoUrl && (
-                  <img
-                    src={billPhotoUrl}
-                    alt="Bill preview"
-                    className="mt-2 h-20 w-20 object-cover rounded-lg border border-slate-200"
-                  />
-                )}
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (isRecording && mediaRecorder) {
-                      mediaRecorder.stop();
-                      setIsRecording(false);
-                      return;
-                    }
-                    try {
-                      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                      const mr = new MediaRecorder(stream);
-                      const chunks: BlobPart[] = [];
-                      mr.ondataavailable = (ev) => chunks.push(ev.data);
-                      mr.onstop = () => {
-                        const blob = new Blob(chunks, { type: 'audio/webm' });
-                        const reader = new FileReader();
-                        reader.onload = () => setVoiceNoteUrl(reader.result as string);
-                        reader.readAsDataURL(blob);
-                        stream.getTracks().forEach((t) => t.stop());
-                      };
-                      mr.start();
-                      setMediaRecorder(mr);
-                      setIsRecording(true);
-                    } catch {
-                      alert('Microphone permission nahi mili.');
-                    }
-                  }}
-                  className={`flex items-center justify-center gap-2 w-full py-2 border rounded-xl text-xs font-medium ${
-                    isRecording
-                      ? 'border-rose-400 bg-rose-50 text-rose-700'
-                      : 'border-dashed border-slate-300 text-slate-700 hover:bg-slate-50'
-                  }`}
-                >
-                  {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-teal-700" />}
-                  <span>{isRecording ? 'Recording Rokein' : voiceNoteUrl ? 'Voice Note Record Karein (Recorded ✓)' : 'Voice Note Record Karein'}</span>
-                </button>
-              </div>
-
-              {entryModal === 'got' && (
-                <div className="grid grid-cols-3 gap-2">
-                  {(['cash', 'upi', 'bank'] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => setPaymentMode(m)}
-                      className={`py-2 rounded-lg text-xs font-semibold uppercase border ${
-                        paymentMode === m
-                          ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
                 </div>
               )}
 

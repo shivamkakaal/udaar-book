@@ -1,10 +1,13 @@
 'use client';
 
 import { usePathname } from 'next/navigation';
+import { useUdhaarStore } from '@/store/useUdhaarStore';
 
 export function GloduButton() {
   const pathname = usePathname();
-  if (pathname?.startsWith('/c/') || pathname === '/settings') return null;
+  const isModalOpen = useUdhaarStore((s) => s.isModalOpen);
+
+  if (pathname?.startsWith('/c/') || pathname === '/settings' || isModalOpen) return null;
 
   return (
     <a

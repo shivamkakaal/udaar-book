@@ -231,7 +231,10 @@ interface UdhaarState {
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing';
   lastSyncAt: string | null;
+  pendingSyncCount: number;
+  isModalOpen: boolean;
 
+  setModalOpen: (open: boolean) => void;
   hydrateFromServer: () => Promise<void>;
   setActiveBook: (bookId: string) => void;
   setRole: (role: UserRole) => void;
@@ -277,67 +280,174 @@ interface UdhaarState {
 
 const OFFLINE_QUEUE_KEY = 'udhaar_offline_queue';
 
-async function syncToServer(type: string, payload: unknown, audit?: unknown) {
-  const item = { type, payload, audit };
+type QueuedSyncItem = { type: string; payload: unknown; audit?: unknown };
+
+let isFlushingQueue = false;
+
+export function readOfflineQueue(): QueuedSyncItem[] {
+  if (typeof window === 'undefined') return [];
   try {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      throw new Error('Offline');
+    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeOfflineQueue(queue: QueuedSyncItem[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (queue.length === 0) {
+      localStorage.removeItem(OFFLINE_QUEUE_KEY);
+    } else {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
     }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function enqueueSyncItem(item: QueuedSyncItem) {
+  const existing = readOfflineQueue();
+  existing.push(item);
+  writeOfflineQueue(existing);
+  useUdhaarStore.setState({
+    pendingSyncCount: existing.length,
+    ...(typeof navigator !== 'undefined' && !navigator.onLine ? { syncStatus: 'offline' } : {}),
+  });
+}
+
+async function sendSyncItem(item: QueuedSyncItem): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return false;
+  }
+  try {
     const res = await fetch('/api/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item),
     });
-    if (!res.ok) throw new Error('Sync failed');
+    return res.ok;
   } catch {
-    if (typeof window !== 'undefined') {
-      const existing = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-      existing.push(item);
-      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(existing));
-    }
+    return false;
   }
 }
 
-export async function flushOfflineQueue() {
-  if (typeof window === 'undefined' || !navigator.onLine) return;
-  const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
-  if (!raw) return;
-  const queue: { type: string; payload: unknown; audit?: unknown }[] = JSON.parse(raw);
-  if (!queue.length) return;
-  localStorage.removeItem(OFFLINE_QUEUE_KEY);
-  for (const item of queue) {
-    await syncToServer(item.type, item.payload, item.audit);
+async function syncToServer(type: string, payload: unknown, audit?: unknown) {
+  const item: QueuedSyncItem = { type, payload, audit };
+  const ok = await sendSyncItem(item);
+  if (!ok) {
+    enqueueSyncItem(item);
+  } else {
+    useUdhaarStore.setState({
+      syncStatus: 'connected',
+      lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      pendingSyncCount: readOfflineQueue().length,
+    });
+  }
+}
+
+export async function flushOfflineQueue(): Promise<number> {
+  if (typeof window === 'undefined') return 0;
+  if (!navigator.onLine) {
+    const count = readOfflineQueue().length;
+    useUdhaarStore.setState({ pendingSyncCount: count, syncStatus: 'offline' });
+    return count;
+  }
+  if (isFlushingQueue) {
+    return readOfflineQueue().length;
+  }
+  const queue = readOfflineQueue();
+  if (!queue.length) {
+    useUdhaarStore.setState({ pendingSyncCount: 0 });
+    return 0;
+  }
+
+  isFlushingQueue = true;
+  try {
+    const remaining: QueuedSyncItem[] = [];
+    let failed = false;
+    for (const item of queue) {
+      if (failed) {
+        remaining.push(item);
+        continue;
+      }
+      const ok = await sendSyncItem(item);
+      if (!ok) {
+        failed = true;
+        remaining.push(item);
+      }
+    }
+    writeOfflineQueue(remaining);
+    useUdhaarStore.setState({ pendingSyncCount: remaining.length });
+    return remaining.length;
+  } finally {
+    isFlushingQueue = false;
   }
 }
 
 export const useUdhaarStore = create<UdhaarState>()(
   persist(
     (set, get) => ({
-  books: INITIAL_BOOKS,
-  activeBookId: 'book-pgs',
-  currentRole: 'owner',
-  parties: [],
-  transactions: [],
-  adjustments: [],
-  auditLogs: [],
+      books: INITIAL_BOOKS,
+      activeBookId: 'book-pgs',
+      currentRole: 'owner',
+      parties: [],
+      transactions: [],
+      adjustments: [],
+      auditLogs: [],
       isHydrated: false,
-      syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+      syncStatus: 'connected',
       lastSyncAt: null,
+      pendingSyncCount: 0,
+      isModalOpen: false,
+
+      setModalOpen: (open) => set({ isModalOpen: open }),
 
       hydrateFromServer: async () => {
-        set({ syncStatus: 'syncing' });
+        const currentPending = readOfflineQueue().length;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          set({
+            syncStatus: 'offline',
+            pendingSyncCount: currentPending,
+            isHydrated: true,
+          });
+          return;
+        }
+
+        set({ syncStatus: 'syncing', pendingSyncCount: currentPending });
         try {
-          await flushOfflineQueue();
+          const remaining = await flushOfflineQueue();
+          if (remaining > 0) {
+            // Keep locally cached data intact so unsynced offline entries stay visible
+            set({
+              isHydrated: true,
+              pendingSyncCount: remaining,
+              syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+            });
+            return;
+          }
+
           const res = await fetch('/api/sync');
           if (!res.ok) {
             set({
               syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+              pendingSyncCount: readOfflineQueue().length,
               isHydrated: true,
             });
             return;
           }
-      const data = await res.json();
-      if (!data.books?.length) return;
+          const data = await res.json();
+          if (!data.books?.length) {
+            set({
+              isHydrated: true,
+              syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+              pendingSyncCount: readOfflineQueue().length,
+            });
+            return;
+          }
 
       const books: Book[] = data.books.map((b: Record<string, unknown>) => ({
         id: String(b.id),
@@ -412,11 +522,13 @@ export const useUdhaarStore = create<UdhaarState>()(
         auditLogs,
         isHydrated: true,
         syncStatus: 'connected',
+        pendingSyncCount: readOfflineQueue().length,
         lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       });
     } catch {
       set({
         isHydrated: true,
+        pendingSyncCount: readOfflineQueue().length,
         syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
       });
     }
