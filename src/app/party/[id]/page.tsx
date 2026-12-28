@@ -1059,13 +1059,13 @@ function PartyLedgerContent() {
         </button>
       </div>
 
-      {/* Add Entry Modal (2-3 Tap Fast Flow) */}
+      {/* Add Entry Modal (Compact One-Screen Khatabook Flow) */}
       {entryModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl p-5 shadow-xl">
-            <div className="flex items-center justify-between mb-3">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-2.5 sm:p-4">
+          <div className="w-full max-w-md max-h-[94vh] overflow-y-auto bg-white rounded-2xl p-3.5 sm:p-4 shadow-xl">
+            <div className="flex items-center justify-between mb-2">
               <h2
-                className={`text-lg font-extrabold ${
+                className={`text-base font-extrabold ${
                   entryModal === 'gave' ? 'text-rose-700' : 'text-emerald-700'
                 }`}
               >
@@ -1075,11 +1075,8 @@ function PartyLedgerContent() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveEntry} className="space-y-3">
+            <form onSubmit={handleSaveEntry} className="space-y-2">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Kitne Paise (Amount ₹) *
-                </label>
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
@@ -1089,8 +1086,9 @@ function PartyLedgerContent() {
                     autoFocus
                     value={amountRs}
                     onChange={(e) => setAmountRs(e.target.value)}
-                    placeholder="₹ 0"
-                    className="flex-1 min-w-0 px-4 py-3.5 border-2 border-slate-300 focus:border-teal-600 rounded-2xl text-3xl font-extrabold text-center tracking-tight"
+                    placeholder="₹ Kitne Paise"
+                    aria-label="Amount in Rupees"
+                    className="flex-1 min-w-0 px-3 py-2.5 border-2 border-slate-300 focus:border-teal-600 rounded-xl text-2xl font-extrabold text-center tracking-tight"
                   />
                   <button
                     type="button"
@@ -1099,27 +1097,27 @@ function PartyLedgerContent() {
                       setShowCalculator((v) => !v);
                     }}
                     title="Calculator"
-                    className={`p-3.5 rounded-2xl border-2 shrink-0 flex flex-col items-center justify-center ${
+                    className={`px-3 py-2 rounded-xl border-2 shrink-0 flex flex-col items-center justify-center ${
                       showCalculator
                         ? 'bg-teal-700 text-white border-teal-700'
                         : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
                     }`}
                   >
                     <Calculator className="h-5 w-5" />
-                    <span className="text-[9px] font-bold mt-0.5">Calc</span>
+                    <span className="text-[10px] font-bold mt-0.5">Calc</span>
                   </button>
                 </div>
                 {showCalculator && (() => {
                   const calcPreview = evaluateCalcExpr(calcExpr);
                   return (
-                    <div className="mt-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200 space-y-2">
-                      <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 text-right font-mono text-sm font-bold text-slate-800 min-h-[34px] flex items-center justify-between gap-2">
+                    <div className="mt-1.5 p-2 bg-slate-100 rounded-xl border border-slate-200 space-y-1.5">
+                      <div className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 text-right font-mono text-sm font-bold text-slate-800 min-h-[30px] flex items-center justify-between gap-2">
                         <span className="text-xs text-slate-500">
                           {calcPreview !== null ? `Total: ₹${calcPreview}` : ''}
                         </span>
                         <span className="truncate">{calcExpr || '0'}</span>
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5">
+                      <div className="grid grid-cols-4 gap-1">
                         {['7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', 'C', '0', '.', '/'].map((key) => (
                           <button
                             key={key}
@@ -1128,7 +1126,7 @@ function PartyLedgerContent() {
                               if (key === 'C') handleCalcInput('');
                               else handleCalcInput(calcExpr + key);
                             }}
-                            className={`py-2 rounded-lg text-sm font-bold ${
+                            className={`py-1.5 rounded-lg text-sm font-bold ${
                               ['+', '-', '*', '/'].includes(key)
                                 ? 'bg-amber-100 text-amber-900'
                                 : key === 'C'
@@ -1140,11 +1138,11 @@ function PartyLedgerContent() {
                           </button>
                         ))}
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5">
+                      <div className="grid grid-cols-2 gap-1">
                         <button
                           type="button"
                           onClick={() => handleCalcInput(calcExpr.slice(0, -1))}
-                          className="py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
+                          className="py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
                         >
                           ⌫ Back
                         </button>
@@ -1158,7 +1156,7 @@ function PartyLedgerContent() {
                             }
                             setShowCalculator(false);
                           }}
-                          className="py-2 bg-teal-700 text-white rounded-lg text-xs font-bold"
+                          className="py-1.5 bg-teal-700 text-white rounded-lg text-xs font-bold"
                         >
                           = Use Total
                         </button>
@@ -1167,11 +1165,11 @@ function PartyLedgerContent() {
                   );
                 })()}
                 {entryModal === 'got' && balance.totalDuePaise > 0 && (
-                  <div className="flex items-center justify-center gap-2 mt-2">
+                  <div className="flex items-center justify-center mt-1.5">
                     <button
                       type="button"
                       onClick={() => setAmountRs(String(balance.totalDuePaise / 100))}
-                      className="px-3 py-1 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-full text-xs font-bold"
+                      className="px-3 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-full text-xs font-bold"
                     >
                       Poora Baaki ({formatRupees(balance.totalDuePaise)})
                     </button>
@@ -1180,13 +1178,13 @@ function PartyLedgerContent() {
               </div>
 
               {entryModal === 'got' && (
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(['cash', 'upi', 'bank'] as const).map((m) => (
                     <button
                       key={m}
                       type="button"
                       onClick={() => setPaymentMode(m)}
-                      className={`py-2.5 rounded-xl text-xs font-bold uppercase border ${
+                      className={`py-1.5 rounded-lg text-xs font-bold uppercase border ${
                         paymentMode === m
                           ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
                           : 'border-slate-200 text-slate-600'
@@ -1199,7 +1197,7 @@ function PartyLedgerContent() {
               )}
 
               {wouldExceedLimit && (
-                <div className="bg-rose-50 border border-rose-300 p-3 rounded-xl space-y-2">
+                <div className="bg-rose-50 border border-rose-300 p-2.5 rounded-xl space-y-1.5">
                   <div className="flex items-start gap-1.5 text-xs font-bold text-rose-800">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                     <span>
@@ -1207,7 +1205,7 @@ function PartyLedgerContent() {
                       limit {formatRupees(party.creditLimitPaise!)} hai. Phir bhi entry karni hai?
                     </span>
                   </div>
-                  <label className="flex items-center gap-2 text-xs font-bold text-rose-900 bg-white border border-rose-200 rounded-lg px-2.5 py-2 cursor-pointer">
+                  <label className="flex items-center gap-2 text-xs font-bold text-rose-900 bg-white border border-rose-200 rounded-lg px-2 py-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={limitConfirmed}
@@ -1221,41 +1219,33 @@ function PartyLedgerContent() {
                     value={limitOverrideReason}
                     onChange={(e) => setLimitOverrideReason(e.target.value)}
                     placeholder="Reason (optional)..."
-                    className="w-full px-2.5 py-1.5 border border-rose-200 rounded-lg text-xs bg-white"
+                    className="w-full px-2.5 py-1 border border-rose-200 rounded-lg text-xs bg-white"
                   />
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Date
-                  </label>
-                  <input
-                    type="date"
-                    value={entryDate}
-                    onChange={(e) => setEntryDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Note / Description
-                  </label>
-                  <input
-                    type="text"
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder="Bill / item details"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                  />
-                </div>
+              <div>
+                <input
+                  type="text"
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder="Note / Kya-kya liya (optional)..."
+                  aria-label="Note or description"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-medium"
+                />
               </div>
 
-              <div>
-                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
-                  <Camera className="h-4 w-4 text-teal-700" />
-                  <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Bill ki Photo Lagayein'}</span>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={entryDate}
+                  onChange={(e) => setEntryDate(e.target.value)}
+                  aria-label="Entry Date"
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-xl text-xs font-medium bg-white"
+                />
+                <label className="flex items-center justify-center gap-1.5 w-full px-2.5 py-2 border border-dashed border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Camera className="h-4 w-4 text-teal-700 shrink-0" />
+                  <span className="truncate">{billPhotoUrl ? 'Photo ✓ (Badlein)' : 'Bill Photo'}</span>
                   <input
                     type="file"
                     accept="image/*"
@@ -1270,48 +1260,55 @@ function PartyLedgerContent() {
                     }}
                   />
                 </label>
-                {billPhotoUrl && (
+              </div>
+              {billPhotoUrl && (
+                <div className="flex items-center gap-2">
                   <img
                     src={billPhotoUrl}
                     alt="Bill preview"
-                    className="mt-2 h-16 w-16 object-cover rounded-lg border border-slate-200"
+                    className="h-12 w-12 object-cover rounded-lg border border-slate-200"
                   />
-                )}
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setBillPhotoUrl(undefined)}
+                    className="text-xs font-semibold text-rose-600"
+                  >
+                    Photo Hatayein
+                  </button>
+                </div>
+              )}
 
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
-                <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
-                  <span className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={sendWa}
-                      onChange={(e) => setSendWa(e.target.checked)}
-                      className="rounded accent-emerald-600 h-4 w-4"
-                    />
-                    Entry ke baad customer ko message bhejein
-                  </span>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
-                    {(['whatsapp', 'sms'] as const).map((ch) => (
-                      <button
-                        key={ch}
-                        type="button"
-                        onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
-                        className={`px-2 py-0.5 rounded-md font-bold ${
-                          messageChannel === ch
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
-                      </button>
-                    ))}
-                  </div>
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sendWa}
+                    onChange={(e) => setSendWa(e.target.checked)}
+                    className="rounded accent-emerald-600 h-4 w-4 shrink-0"
+                  />
+                  <span>Message bhejein</span>
                 </label>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs shrink-0">
+                  {(['whatsapp', 'sms'] as const).map((ch) => (
+                    <button
+                      key={ch}
+                      type="button"
+                      onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
+                      className={`px-2.5 py-1 rounded-md font-bold ${
+                        messageChannel === ch
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <button
                 type="submit"
-                className={`w-full py-4 rounded-xl font-extrabold text-base text-white shadow-sm ${
+                className={`w-full py-3.5 rounded-xl font-extrabold text-base text-white shadow-sm ${
                   entryModal === 'gave' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
                 }`}
               >
@@ -1321,7 +1318,7 @@ function PartyLedgerContent() {
               <button
                 type="button"
                 onClick={() => setShowExtraEntryFields((v) => !v)}
-                className="w-full py-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700"
+                className="w-full py-0.5 text-[11px] font-semibold text-slate-500 hover:text-slate-700"
               >
                 {showExtraEntryFields
                   ? 'Kam Details Dikhayein ▴'
