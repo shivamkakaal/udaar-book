@@ -50,12 +50,45 @@ async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<st
 }
 
 async function fetchAllPaginated(
-  fetchPage: (from: number, to: number) => Promise<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>
+  fetchPage: (
+    from: number,
+    to: number,
+    withCount?: boolean
+  ) => Promise<{
+    data: Record<string, unknown>[] | null;
+    error: { message: string } | null;
+    count?: number | null;
+  }>
 ): Promise<Record<string, unknown>[]> {
   const PAGE_SIZE = 1000;
-  const all: Record<string, unknown>[] = [];
-  for (let from = 0; from < 50_000; from += PAGE_SIZE) {
-    const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1);
+  const first = await fetchPage(0, PAGE_SIZE - 1, true);
+  if (first.error) throw first.error;
+  const firstRows = first.data ?? [];
+  const totalCount = typeof first.count === 'number' ? first.count : 0;
+  if (firstRows.length < PAGE_SIZE) return firstRows;
+
+  const all: Record<string, unknown>[] = [...firstRows];
+  if (totalCount > PAGE_SIZE) {
+    const offsets: number[] = [];
+    for (let from = PAGE_SIZE; from < Math.min(totalCount, 50_000); from += PAGE_SIZE) {
+      offsets.push(from);
+    }
+    for (let i = 0; i < offsets.length; i += 4) {
+      const slice = offsets.slice(i, i + 4);
+      const pages = await Promise.all(
+        slice.map(async (from) => {
+          const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1, false);
+          if (error) throw error;
+          return data ?? [];
+        })
+      );
+      for (const rows of pages) all.push(...rows);
+    }
+    return all;
+  }
+
+  for (let from = PAGE_SIZE; from < 50_000; from += PAGE_SIZE) {
+    const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1, false);
     if (error) throw error;
     const rows = data ?? [];
     all.push(...rows);
@@ -112,14 +145,18 @@ export async function GET(req: Request) {
         return NextResponse.json({ error: 'Invalid txSince parameter' }, { status: 400 });
       }
       const sinceIso = new Date(Math.max(0, parsedMs - 5000)).toISOString();
-      const updatedRows = await fetchAllPaginated(async (from, to) => {
+      const updatedRows = await fetchAllPaginated(async (from, to, withCount) => {
         const res = await sb
           .from('transactions')
-          .select(txLightCols)
+          .select(txLightCols, withCount ? { count: 'exact' } : undefined)
           .gte('updated_at', sinceIso)
           .order('updated_at', { ascending: false })
           .range(from, to);
-        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        return {
+          data: res.data as unknown as Record<string, unknown>[] | null,
+          error: res.error,
+          count: res.count,
+        };
       });
       return NextResponse.json(
         { transactions: updatedRows },
@@ -130,29 +167,41 @@ export async function GET(req: Request) {
     if (idsOnly) {
       const [booksRes, allParties, allTxMeta, allAdjustments, latestUpdatedRes] = await Promise.all([
         sb.from('books').select('*').order('created_at', { ascending: true }),
-        fetchAllPaginated(async (from, to) => {
+        fetchAllPaginated(async (from, to, withCount) => {
           const res = await sb
             .from('parties')
-            .select(partyCols)
+            .select(partyCols, withCount ? { count: 'exact' } : undefined)
             .order('created_at', { ascending: true })
             .range(from, to);
-          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+          return {
+            data: res.data as unknown as Record<string, unknown>[] | null,
+            error: res.error,
+            count: res.count,
+          };
         }),
-        fetchAllPaginated(async (from, to) => {
+        fetchAllPaginated(async (from, to, withCount) => {
           const res = await sb
             .from('transactions')
-            .select('id,void_reason')
+            .select('id,void_reason', withCount ? { count: 'exact' } : undefined)
             .order('created_at', { ascending: false })
             .range(from, to);
-          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+          return {
+            data: res.data as unknown as Record<string, unknown>[] | null,
+            error: res.error,
+            count: res.count,
+          };
         }),
-        fetchAllPaginated(async (from, to) => {
+        fetchAllPaginated(async (from, to, withCount) => {
           const res = await sb
             .from('adjustments')
-            .select('*')
+            .select('*', withCount ? { count: 'exact' } : undefined)
             .order('created_at', { ascending: false })
             .range(from, to);
-          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+          return {
+            data: res.data as unknown as Record<string, unknown>[] | null,
+            error: res.error,
+            count: res.count,
+          };
         }),
         sb
           .from('transactions')
@@ -236,22 +285,30 @@ export async function GET(req: Request) {
 
     const [booksRes, allParties, txSlice, allAdjustments, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
-      fetchAllPaginated(async (from, to) => {
+      fetchAllPaginated(async (from, to, withCount) => {
         const res = await sb
           .from('parties')
-          .select(partyCols)
+          .select(partyCols, withCount ? { count: 'exact' } : undefined)
           .order('created_at', { ascending: true })
           .range(from, to);
-        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        return {
+          data: res.data as unknown as Record<string, unknown>[] | null,
+          error: res.error,
+          count: res.count,
+        };
       }),
       fetchTxSlice(0, txLimit),
-      fetchAllPaginated(async (from, to) => {
+      fetchAllPaginated(async (from, to, withCount) => {
         const res = await sb
           .from('adjustments')
-          .select('*')
+          .select('*', withCount ? { count: 'exact' } : undefined)
           .order('created_at', { ascending: false })
           .range(from, to);
-        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        return {
+          data: res.data as unknown as Record<string, unknown>[] | null,
+          error: res.error,
+          count: res.count,
+        };
       }),
       light
         ? Promise.resolve({ data: [], error: null })

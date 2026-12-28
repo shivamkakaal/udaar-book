@@ -25,10 +25,13 @@ function SettingsForm({ book }: { book: Book }) {
     importedCsvHashes,
     csvImportProgress,
     restoreFromBackup,
+    forceBypassFlushAndReload,
     purgeParty,
   } = useUdhaarStore();
   const [restoreStatus, setRestoreStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [isDirectSyncing, setIsDirectSyncing] = useState(false);
+  const [directSyncMsg, setDirectSyncMsg] = useState<string | null>(null);
   const [isImportingOld, setIsImportingOld] = useState(false);
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [oldCsvFile, setOldCsvFile] = useState<{
@@ -748,6 +751,32 @@ function SettingsForm({ book }: { book: Book }) {
           >
             {restoreStatus.message}
           </div>
+        )}
+        <button
+          type="button"
+          disabled={isDirectSyncing}
+          onClick={async () => {
+            if (isDirectSyncing) return;
+            setIsDirectSyncing(true);
+            setDirectSyncMsg('Pending entries direct batch me server par bhej kar cache reset ho raha hai...');
+            const res = await forceBypassFlushAndReload();
+            setIsDirectSyncing(false);
+            if (res.ok) {
+              setDirectSyncMsg(
+                `Done ✓ (${res.uploadedParties} parties, ${res.uploadedTxs} entries upload, cache reset & fresh load — Synced!)`
+              );
+            } else {
+              setDirectSyncMsg(`Error: ${res.error || 'Direct sync fail ho gaya'}`);
+            }
+          }}
+          className="w-full flex items-center justify-center gap-1.5 py-2.5 bg-teal-50 hover:bg-teal-100 disabled:opacity-60 text-teal-800 rounded-xl text-xs font-bold border border-teal-200"
+        >
+          {isDirectSyncing ? 'Direct Sync + Reset chal raha hai...' : 'Direct Queue Sync + Fresh Reload (Stuck Sync Fix)'}
+        </button>
+        {directSyncMsg && (
+          <p className="text-[11px] font-semibold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 break-words">
+            {directSyncMsg}
+          </p>
         )}
         <button
           type="button"

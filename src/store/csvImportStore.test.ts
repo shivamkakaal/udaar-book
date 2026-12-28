@@ -397,4 +397,130 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
       vi.useRealTimers();
     }
   });
+
+  it('forceBypassFlushAndReload flushes stuck queue in batches, clears local storage, reloads fresh server data, and reaches Synced', async () => {
+    const pId = '22222222-2222-4222-8222-222222222222';
+    const unsyncedTxId = '66666666-6666-4666-8666-666666666666';
+    const serverOnlyTxId = '77777777-7777-4777-8777-777777777777';
+    const originalWindow = globalThis.window;
+    const lsMap = new Map<string, string>();
+    lsMap.set(
+      'udhaar_offline_queue',
+      JSON.stringify([
+        {
+          type: 'ADD_TRANSACTION',
+          payload: {
+            id: unsyncedTxId,
+            bookId: 'book-pgs',
+            partyId: pId,
+            direction: 'gave',
+            amountPaise: 25000,
+            entryDate: '2026-10-10',
+          },
+        },
+      ])
+    );
+    lsMap.set('sb-auth-token', 'keep-login-token');
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: vi.fn((k: string) => lsMap.get(k) ?? null),
+          setItem: vi.fn((k: string, v: string) => {
+            lsMap.set(k, v);
+          }),
+          removeItem: vi.fn((k: string) => {
+            lsMap.delete(k);
+          }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const uploadedBatchTxIds: string[] = [];
+      let serverHasUnsynced = false;
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/api/sync?idsOnly=1')) {
+          return new Response(
+            JSON.stringify({
+              books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
+              parties: [
+                {
+                  id: pId,
+                  book_id: 'book-pgs',
+                  type: 'customer',
+                  name: 'Active Party',
+                  phone: '9876543210',
+                },
+              ],
+              txIds: serverHasUnsynced ? [serverOnlyTxId, unsyncedTxId] : [serverOnlyTxId],
+              purgedTxIds: [],
+              adjustments: [],
+              totalTransactions: serverHasUnsynced ? 2 : 1,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/api/sync?light=1')) {
+          return new Response(
+            JSON.stringify({
+              books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
+              parties: [
+                {
+                  id: pId,
+                  book_id: 'book-pgs',
+                  type: 'customer',
+                  name: 'Active Party',
+                  phone: '9876543210',
+                },
+              ],
+              transactions: [serverOnlyTxId, unsyncedTxId].map((id) => ({
+                id,
+                book_id: 'book-pgs',
+                party_id: pId,
+                direction: 'gave',
+                amount_paise: 25000,
+                entry_date: '2026-10-10',
+                created_at: '2026-12-28T18:57:00.000Z',
+              })),
+              adjustments: [],
+              totalTransactions: 2,
+              hasMoreTransactions: false,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/api/sync') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}'));
+          for (const tx of body?.payload?.transactions ?? []) {
+            uploadedBatchTxIds.push(tx.id);
+          }
+          serverHasUnsynced = true;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ auditLogs: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const res = await useUdhaarStore.getState().forceBypassFlushAndReload();
+
+      expect(res.ok).toBe(true);
+      expect(res.uploadedTxs).toBe(1);
+      expect(uploadedBatchTxIds).toEqual([unsyncedTxId]);
+      expect(lsMap.has('udhaar_offline_queue')).toBe(false);
+      expect(lsMap.get('sb-auth-token')).toBe('keep-login-token');
+      expect(useUdhaarStore.getState().parties).toHaveLength(1);
+      expect(useUdhaarStore.getState().transactions).toHaveLength(2);
+      expect(useUdhaarStore.getState().syncStatus).toBe('connected');
+      expect(useUdhaarStore.getState().pendingSyncCount).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

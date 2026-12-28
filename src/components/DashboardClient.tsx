@@ -46,6 +46,7 @@ export function DashboardClient() {
     addParty,
     hydrateFromServer,
     syncNow,
+    forceBypassFlushAndReload,
     syncStatus,
     syncError,
     syncJustCompleted,
@@ -520,18 +521,36 @@ export function DashboardClient() {
                 />
               </div>
             )}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => void forceBypassFlushAndReload()}
+                className="text-[10px] font-bold text-amber-950 underline"
+              >
+                Direct Queue Sync + Fresh Reload
+              </button>
+            </div>
           </div>
         )}
 
         {syncError && (
-          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-start justify-between gap-2">
-            <span className="break-words leading-snug">Sync fail: {syncError}</span>
+          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 space-y-1.5">
+            <div className="flex items-start justify-between gap-2">
+              <span className="break-words leading-snug">Sync fail: {syncError}</span>
+              <button
+                type="button"
+                onClick={() => syncNow()}
+                className="px-2 py-1 bg-rose-600 text-white rounded font-semibold shrink-0"
+              >
+                Sync Now
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => syncNow()}
-              className="px-2 py-1 bg-rose-600 text-white rounded font-semibold shrink-0"
+              onClick={() => void forceBypassFlushAndReload()}
+              className="w-full py-1.5 bg-white border border-rose-300 hover:bg-rose-100 text-rose-800 rounded-lg font-bold text-[11px]"
             >
-              Sync Now
+              Direct Batch Push + Local Cache Reset Karein
             </button>
           </div>
         )}

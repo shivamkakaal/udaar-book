@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { PersistStorage, StorageValue, persist } from 'zustand/middleware';
 import {
   idbPersistStorage,
   IDB_QUEUE_KEY,
@@ -38,7 +38,6 @@ import {
   coalesceSyncQueue,
   countSyncOperations,
   detectImportedTxIds,
-  getRetryDelayMs,
 } from '@/lib/syncHelpers';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
@@ -455,6 +454,12 @@ interface UdhaarState {
   setPartySortBy: (sort: PartySortBy) => void;
   hydrateFromServer: (force?: boolean) => Promise<void>;
   syncNow: () => Promise<void>;
+  forceBypassFlushAndReload: () => Promise<{
+    ok: boolean;
+    uploadedParties: number;
+    uploadedTxs: number;
+    error?: string;
+  }>;
   setActiveBook: (bookId: string) => void;
   setRole: (role: UserRole) => void;
   addBook: (book: Omit<Book, 'id'>) => string;
@@ -723,8 +728,8 @@ function scheduleSyncRetry() {
     clearRetryTimer(true);
     return;
   }
-  if (retryTimer || retryAttempt >= 20) return;
-  const delay = getRetryDelayMs(retryAttempt);
+  if (retryTimer || retryAttempt >= 3) return;
+  const delay = Math.min(30_000, 10_000 * (retryAttempt + 1));
   retryAttempt += 1;
   retryTimer = setTimeout(() => {
     retryTimer = null;
@@ -935,8 +940,48 @@ function waitForLocalPersistHydration(): Promise<void> {
   });
 }
 
+let prevPersistedFields: Record<string, unknown> | null = null;
+
+const smartIdbStorage: PersistStorage<Partial<UdhaarState>> = {
+  getItem: async (name: string): Promise<StorageValue<Partial<UdhaarState>> | null> => {
+    const raw = await idbPersistStorage.getItem(name);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as StorageValue<Partial<UdhaarState>>;
+      if (parsed?.state && typeof parsed.state === 'object') {
+        prevPersistedFields = { ...(parsed.state as Record<string, unknown>) };
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  },
+  setItem: async (name: string, value: StorageValue<Partial<UdhaarState>>): Promise<void> => {
+    if (typeof window !== 'undefined' && !useUdhaarStore.getState().hasLocalHydrated) {
+      return;
+    }
+    const nextState = (value?.state ?? {}) as Record<string, unknown>;
+    if (prevPersistedFields) {
+      let dirty = false;
+      for (const k of Object.keys(nextState)) {
+        if (!Object.is(prevPersistedFields[k], nextState[k])) {
+          dirty = true;
+          break;
+        }
+      }
+      if (!dirty) return;
+    }
+    prevPersistedFields = { ...nextState };
+    await idbPersistStorage.setItem(name, JSON.stringify(value));
+  },
+  removeItem: async (name: string): Promise<void> => {
+    prevPersistedFields = null;
+    await idbPersistStorage.removeItem(name);
+  },
+};
+
 export const useUdhaarStore = create<UdhaarState>()(
-  persist(
+  persist<UdhaarState, [], [], Partial<UdhaarState>>(
     (set, get) => ({
       books: INITIAL_BOOKS,
       activeBookId: 'book-pgs',
@@ -994,6 +1039,271 @@ export const useUdhaarStore = create<UdhaarState>()(
         isFlushingQueue = false;
         lastHydrateSuccessAt = 0;
         await get().hydrateFromServer(true);
+      },
+
+      forceBypassFlushAndReload: async () => {
+        await waitForLocalPersistHydration();
+        if (isBrowserOffline()) {
+          return {
+            ok: false,
+            uploadedParties: 0,
+            uploadedTxs: 0,
+            error: 'Internet band hai — Direct Sync ke liye online hona zaroori hai.',
+          };
+        }
+
+        clearRetryTimer(true);
+        if (activeHydrateController) {
+          activeHydrateController.abort();
+          activeHydrateController = null;
+        }
+        isHydrating = false;
+        isFlushingQueue = false;
+        lastHydrateSuccessAt = 0;
+
+        set({
+          syncStatus: 'syncing',
+          syncError: null,
+          syncProgress: {
+            phase: 'downloading',
+            sent: 0,
+            total: 0,
+            remaining: currentPendingCount(),
+            label: 'Direct check: server IDs load ho rahe hain',
+          },
+        });
+
+        try {
+          const controller = new AbortController();
+          const abortTimer = setTimeout(() => controller.abort(), 25_000);
+          let idsData: Record<string, unknown>;
+          try {
+            const idsRes = await fetch('/api/sync?idsOnly=1', {
+              signal: controller.signal,
+              cache: 'no-store',
+            });
+            if (!idsRes.ok) {
+              throw new Error(`Server IDs check failed (HTTP ${idsRes.status})`);
+            }
+            idsData = await idsRes.json();
+          } finally {
+            clearTimeout(abortTimer);
+          }
+
+          if (!Array.isArray(idsData?.books) || idsData.books.length === 0) {
+            throw new Error('Server book record nahi mila');
+          }
+          const primaryBookId = String((idsData.books[0] as Record<string, unknown>).id);
+          const serverPartyIds = new Set<string>(
+            ((idsData.parties as Record<string, unknown>[]) ?? []).map((p) => String(p.id))
+          );
+          const serverPurgedIds = new Set<string>(
+            ((idsData.purgedTxIds as unknown[]) ?? []).map(String)
+          );
+          const serverTxIds = new Set<string>([
+            ...((idsData.txIds as unknown[]) ?? []).map(String),
+            ...serverPurgedIds,
+          ]);
+
+          const purgedPartySet = new Set<string>(get().purgedPartyIds);
+          const purgedTxSet = new Set<string>([...get().purgedTxIds, ...serverPurgedIds]);
+
+          // Gather EVERY local item (memory + queue + rescue backup + legacy localStorage)
+          const rawQueue = await readAllOfflineQueue();
+          const rescueCandidates: string[] = [];
+          const idbRescue = await readIdbRaw(LEGACY_RESCUE_KEY);
+          if (idbRescue) rescueCandidates.push(idbRescue);
+          if (typeof window !== 'undefined') {
+            try {
+              const lsRaw = window.localStorage.getItem('udhaar_book_storage');
+              if (lsRaw) rescueCandidates.push(lsRaw);
+            } catch {
+              // ignore
+            }
+          }
+
+          const allParties = [...get().parties];
+          const seenParty = new Set(allParties.map((p) => p.id));
+          const allTxs = [...get().transactions];
+          const seenTx = new Set(allTxs.map((t) => t.id));
+
+          for (const item of rawQueue) {
+            const p = (item.payload ?? {}) as Record<string, unknown>;
+            if (item.type === 'ADD_PARTY' && p.id && !seenParty.has(String(p.id))) {
+              seenParty.add(String(p.id));
+              allParties.push(p as unknown as Party);
+            } else if (item.type === 'ADD_TRANSACTION' && p.id && !seenTx.has(String(p.id))) {
+              seenTx.add(String(p.id));
+              allTxs.push(p as unknown as Transaction);
+            } else if (item.type === 'BATCH_SYNC') {
+              for (const np of (p.parties as Party[]) ?? []) {
+                if (np?.id && !seenParty.has(np.id)) {
+                  seenParty.add(np.id);
+                  allParties.push(np);
+                }
+              }
+              for (const nt of (p.transactions as Transaction[]) ?? []) {
+                if (nt?.id && !seenTx.has(nt.id)) {
+                  seenTx.add(nt.id);
+                  allTxs.push(nt);
+                }
+              }
+            } else if (item.type === 'IMPORT_OLD_ENTRIES') {
+              for (const np of (p.newParties as Party[]) ?? []) {
+                if (np?.id && !seenParty.has(np.id)) {
+                  seenParty.add(np.id);
+                  allParties.push(np);
+                }
+              }
+              for (const nt of (p.newTransactions as Transaction[]) ?? []) {
+                if (nt?.id && !seenTx.has(nt.id)) {
+                  seenTx.add(nt.id);
+                  allTxs.push(nt);
+                }
+              }
+            }
+          }
+
+          for (const raw of rescueCandidates) {
+            try {
+              const parsed = JSON.parse(raw) as { state?: Partial<UdhaarState> };
+              const st = parsed?.state;
+              if (!st) continue;
+              for (const pid of st.purgedPartyIds ?? []) purgedPartySet.add(String(pid));
+              for (const tid of st.purgedTxIds ?? []) purgedTxSet.add(String(tid));
+              for (const p of st.parties ?? []) {
+                if (p?.id && !seenParty.has(p.id)) {
+                  seenParty.add(p.id);
+                  allParties.push(p);
+                }
+              }
+              for (const t of st.transactions ?? []) {
+                if (t?.id && !seenTx.has(t.id)) {
+                  seenTx.add(t.id);
+                  allTxs.push(t);
+                }
+              }
+            } catch {
+              // ignore malformed blob
+            }
+          }
+
+          const missingParties = allParties
+            .filter((p) => isUuid(p.id) && !serverPartyIds.has(p.id) && !purgedPartySet.has(p.id))
+            .map((p) => ({ ...p, bookId: primaryBookId }));
+          const validPartyIds = new Set([...serverPartyIds, ...missingParties.map((p) => p.id)]);
+          const missingTxs = allTxs
+            .filter(
+              (t) =>
+                isUuid(t.id) &&
+                Number(t.amountPaise) > 0 &&
+                !serverTxIds.has(t.id) &&
+                !purgedTxSet.has(t.id) &&
+                !purgedPartySet.has(t.partyId) &&
+                validPartyIds.has(t.partyId)
+            )
+            .map((t) => ({ ...t, bookId: primaryBookId }));
+
+          const batches: Array<{ item: QueuedSyncItem; count: number }> = [];
+          for (let i = 0; i < missingParties.length; i += 200) {
+            const slice = missingParties.slice(i, i + 200);
+            batches.push({
+              item: {
+                type: 'BATCH_SYNC',
+                payload: { bookId: primaryBookId, parties: slice, transactions: [] },
+              },
+              count: slice.length,
+            });
+          }
+          for (let i = 0; i < missingTxs.length; i += 300) {
+            const slice = missingTxs.slice(i, i + 300);
+            batches.push({
+              item: {
+                type: 'BATCH_SYNC',
+                payload: { bookId: primaryBookId, parties: [], transactions: slice },
+              },
+              count: slice.length,
+            });
+          }
+
+          const totalUpload = missingParties.length + missingTxs.length;
+          let sent = 0;
+          for (let i = 0; i < batches.length; i++) {
+            const b = batches[i];
+            set({
+              pendingSyncCount: Math.max(0, totalUpload - sent),
+              syncProgress: {
+                phase: 'uploading',
+                sent,
+                total: totalUpload,
+                remaining: Math.max(0, totalUpload - sent),
+                batchDone: i,
+                batchTotal: batches.length,
+                label: 'Direct batch upload Supabase par ja raha hai',
+              },
+            });
+            const res = await sendSyncItem(b.item);
+            if (!res.ok) {
+              throw new Error(res.error ?? `Direct batch ${i + 1} failed`);
+            }
+            sent += b.count;
+          }
+
+          // Clear local cache + stuck queue ONLY after all batches succeeded on server
+          writeOfflineQueue([]);
+          safeLocalRemove('udhaar_book_storage');
+          await Promise.all([
+            removeIdbRaw(LEGACY_RESCUE_KEY),
+            removeIdbRaw(IDB_QUEUE_KEY),
+            removeIdbRaw('udhaar_book_storage'),
+          ]);
+          prevPersistedFields = null;
+
+          // Clear any old browser caches cleanly while keeping login session untouched
+          if (typeof window !== 'undefined' && 'caches' in window) {
+            try {
+              const keys = await window.caches.keys();
+              await Promise.all(keys.map((k) => window.caches.delete(k)));
+            } catch {
+              // ignore cache cleanup error
+            }
+          }
+
+          set({
+            parties: [],
+            transactions: [],
+            adjustments: [],
+            lastServerTxUpdatedAt: null,
+            pendingSyncCount: 0,
+            syncProgress: {
+              phase: 'downloading',
+              sent: 0,
+              total: 0,
+              remaining: 0,
+              label: 'Server se fresh data load ho raha hai',
+            },
+          });
+
+          await get().hydrateFromServer(true);
+          return {
+            ok: true,
+            uploadedParties: missingParties.length,
+            uploadedTxs: missingTxs.length,
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Direct sync fail ho gaya';
+          set({
+            syncStatus: isBrowserOffline() ? 'offline' : 'error',
+            syncError: msg,
+            syncProgress: null,
+          });
+          return {
+            ok: false,
+            uploadedParties: 0,
+            uploadedTxs: 0,
+            error: msg,
+          };
+        }
       },
 
       hydrateFromServer: async (force = false) => {
@@ -1195,7 +1505,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               pendingSyncCount: currentPendingCount(),
               isHydrated: true,
             });
-            if (!isBrowserOffline()) scheduleSyncRetry();
+            if (!isBrowserOffline() && !timeoutErrorMsg) scheduleSyncRetry();
             return;
           }
           const data = await res.json();
@@ -1503,7 +1813,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               syncProgress: null,
               pendingSyncCount: currentPendingCount(),
             });
-            if (!isBrowserOffline()) scheduleSyncRetry();
+            if (!isBrowserOffline() && !timeoutErrorMsg) scheduleSyncRetry();
             return;
           }
 
@@ -1855,7 +2165,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               ? err.message
               : 'Sync error',
           });
-          if (!offline) {
+          if (!isBrowserOffline() && !timeoutErrorMsg) {
             scheduleSyncRetry();
           }
         } finally {
@@ -3045,7 +3355,7 @@ export const useUdhaarStore = create<UdhaarState>()(
     }),
     {
       name: 'udhaar_book_storage',
-      storage: createJSONStorage(() => idbPersistStorage),
+      storage: smartIdbStorage,
       onRehydrateStorage: () => (rehydratedState) => {
         if (rehydratedState) {
           rehydratedState.hasLocalHydrated = true;

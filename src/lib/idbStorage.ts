@@ -12,8 +12,11 @@ const memFallback = new Map<string, string>();
 
 const IDB_TIMEOUT_MS = 2500;
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+  const p = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window) || !window.indexedDB) {
       reject(new Error('IndexedDB unavailable'));
       return;
@@ -22,6 +25,7 @@ function openDb(): Promise<IDBDatabase> {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
+        cachedDbPromise = null;
         reject(new Error('IndexedDB open timeout'));
       }
     }, IDB_TIMEOUT_MS);
@@ -38,14 +42,31 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME);
       }
     };
-    req.onblocked = () => finish(() => reject(new Error('IndexedDB blocked')));
+    req.onblocked = () => {
+      cachedDbPromise = null;
+      finish(() => reject(new Error('IndexedDB blocked')));
+    };
     req.onsuccess = () => {
       const db = req.result;
-      db.onversionchange = () => db.close();
+      db.onversionchange = () => {
+        cachedDbPromise = null;
+        db.close();
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
       finish(() => resolve(db));
     };
-    req.onerror = () => finish(() => reject(req.error ?? new Error('IndexedDB open failed')));
+    req.onerror = () => {
+      cachedDbPromise = null;
+      finish(() => reject(req.error ?? new Error('IndexedDB open failed')));
+    };
   });
+  cachedDbPromise = p;
+  p.catch(() => {
+    if (cachedDbPromise === p) cachedDbPromise = null;
+  });
+  return p;
 }
 
 async function idbGet(key: string): Promise<string | null> {
