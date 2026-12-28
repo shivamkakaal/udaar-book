@@ -21,6 +21,7 @@ import {
   Download,
   QrCode,
   FileSpreadsheet,
+  FileText,
   Send,
   Calculator,
   X,
@@ -45,7 +46,7 @@ import {
   MessageLanguage,
   resolveUpiId,
 } from '@/lib/format';
-import { computeInterestFreeTill, computeLedgerInterest, addDays } from '@/lib/interest/engine';
+import { computeLedgerInterest, addDays } from '@/lib/interest/engine';
 import { CreditEntry, EntryInterestState, PaymentEvent, WaiverEvent } from '@/lib/interest/types';
 import { computeTrustScore } from '@/lib/trustScore';
 
@@ -93,9 +94,9 @@ function PartyLedgerContent() {
   const [isRecording, setIsRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
   const [sendWa, setSendWa] = useState(true);
-  const [showCalculator, setShowCalculator] = useState(false);
   const [calcExpr, setCalcExpr] = useState('');
-  const [showExtraEntryFields, setShowExtraEntryFields] = useState(false);
+  const [calcMemory, setCalcMemory] = useState(0);
+  const [isNoteFocused, setIsNoteFocused] = useState(false);
   const [limitConfirmed, setLimitConfirmed] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
 
@@ -305,8 +306,6 @@ function PartyLedgerContent() {
   }
 
   const effectivePolicy = resolvePartyPolicy(book.defaultPolicy, party.interestOverride);
-
-  const previewFreeTill = computeInterestFreeTill(entryDate, entryDate, effectivePolicy);
   const newAmountPaise = Math.round((Number(amountRs) || 0) * 100);
   const wouldExceedLimit =
     entryModal === 'gave' &&
@@ -316,9 +315,10 @@ function PartyLedgerContent() {
     balance.totalDuePaise + newAmountPaise > party.creditLimitPaise;
 
   const evaluateCalcExpr = (raw: string): number | null => {
-    const cleaned = raw.replace(/[^0-9.+\-*/]/g, '');
+    const normalized = raw.replace(/×/g, '*').replace(/÷/g, '/').replace(/\s+/g, '');
+    const cleaned = normalized.replace(/[^0-9.+\-*/%]/g, '');
     if (!cleaned) return null;
-    const tokens = cleaned.match(/(\d+(?:\.\d+)?|[+\-*/])/g);
+    const tokens = cleaned.match(/(\d+(?:\.\d+)?%|[+\-*/]|\d+(?:\.\d+)?)/g);
     if (!tokens || tokens.length === 0) return null;
     const values: number[] = [];
     const ops: string[] = [];
@@ -334,7 +334,17 @@ function PartyLedgerContent() {
     };
     const prec = (op: string) => (op === '*' || op === '/' ? 2 : 1);
     for (const tok of tokens) {
-      if (/^\d/.test(tok)) {
+      if (tok.endsWith('%')) {
+        const pct = Number(tok.slice(0, -1));
+        if (!Number.isFinite(pct)) return null;
+        const prevOp = ops[ops.length - 1];
+        const base = values[values.length - 1];
+        if ((prevOp === '+' || prevOp === '-') && base !== undefined) {
+          values.push((base * pct) / 100);
+        } else {
+          values.push(pct / 100);
+        }
+      } else if (/^\d/.test(tok)) {
         values.push(Number(tok));
       } else {
         while (ops.length > 0 && prec(ops[ops.length - 1]) >= prec(tok)) {
@@ -344,8 +354,8 @@ function PartyLedgerContent() {
       }
     }
     while (ops.length > 0) applyOp();
-    const res = values[0];
-    return Number.isFinite(res) ? Math.max(0, Math.round(res * 100) / 100) : null;
+    if (values.length !== 1 || !Number.isFinite(values[0])) return null;
+    return Math.max(0, Math.round(values[0] * 100) / 100);
   };
 
   const handleCalcInput = (nextExpr: string) => {
@@ -354,33 +364,43 @@ function PartyLedgerContent() {
       setAmountRs('');
       return;
     }
-    if (/\d$/.test(nextExpr)) {
-      const val = evaluateCalcExpr(nextExpr);
-      if (val !== null) {
-        setAmountRs(String(val));
-      }
+    const evalCandidate = nextExpr.replace(/[+\-*/×÷]+$/, '');
+    if (!evalCandidate) {
+      setAmountRs('');
+      return;
+    }
+    const val = evaluateCalcExpr(evalCandidate);
+    if (val !== null) {
+      setAmountRs(String(val));
     }
   };
 
   const openEntryModal = (dir: 'gave' | 'got') => {
     setSendWa(useUdhaarStore.getState().autoSendMessage);
-    setShowCalculator(false);
     setCalcExpr('');
+    setCalcMemory(0);
+    setIsNoteFocused(false);
+    setAmountRs('');
+    setNote('');
+    setBillPhotoUrl(undefined);
+    setVoiceNoteUrl(undefined);
     if (dir === 'got') {
       setPaymentMode('cash');
     }
     setLimitConfirmed(false);
-    setShowExtraEntryFields(false);
     setEntryModal(dir);
   };
 
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
+    const fallbackEval = calcExpr
+      ? evaluateCalcExpr(calcExpr.replace(/[+\-*/×÷]+$/, ''))
+      : null;
     const resolvedAmountPaise =
       newAmountPaise > 0
         ? newAmountPaise
-        : showCalculator && calcExpr
-        ? Math.round((evaluateCalcExpr(calcExpr) ?? 0) * 100)
+        : fallbackEval
+        ? Math.round(fallbackEval * 100)
         : 0;
     if (!entryModal || resolvedAmountPaise <= 0) return;
     if (wouldExceedLimit && !limitConfirmed) return;
@@ -428,6 +448,9 @@ function PartyLedgerContent() {
     }
 
     setAmountRs('');
+    setCalcExpr('');
+    setCalcMemory(0);
+    setIsNoteFocused(false);
     setNote('');
     setBillPhotoUrl(undefined);
     setVoiceNoteUrl(undefined);
@@ -901,18 +924,29 @@ function PartyLedgerContent() {
                 </div>
                 {tx.note && <p className="text-xs text-slate-700 mt-1.5">{tx.note}</p>}
                 {tx.billPhotoUrl && (
-                  <a
-                    href={tx.billPhotoUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-block mt-1.5"
-                  >
-                    <img
-                      src={tx.billPhotoUrl}
-                      alt="Bill photo"
-                      className="h-14 w-14 object-cover rounded-lg border border-slate-200"
-                    />
-                  </a>
+                  tx.billPhotoUrl.startsWith('data:application/pdf') ? (
+                    <a
+                      href={tx.billPhotoUrl}
+                      download={`bill-${tx.entryDate}.pdf`}
+                      className="inline-flex items-center gap-1 mt-1.5 px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg text-[11px] font-semibold text-teal-800 border border-slate-200"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      Bill PDF
+                    </a>
+                  ) : (
+                    <a
+                      href={tx.billPhotoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block mt-1.5"
+                    >
+                      <img
+                        src={tx.billPhotoUrl}
+                        alt="Bill photo"
+                        className="h-14 w-14 object-cover rounded-lg border border-slate-200"
+                      />
+                    </a>
+                  )
                 )}
                 {tx.voiceNoteUrl && (
                   <audio controls src={tx.voiceNoteUrl} className="mt-1.5 h-8 w-48" />
@@ -1060,141 +1094,167 @@ function PartyLedgerContent() {
         </button>
       </div>
 
-      {/* Add Entry Modal (Centered Compact One-Screen Mobile Flow + Sticky Save above Keyboard) */}
-      {entryModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2.5 sm:p-4">
-          <div className="w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden bg-white rounded-2xl shadow-xl">
-            <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5 border-b border-slate-100 shrink-0">
-              <h2
-                className={`text-sm font-extrabold ${
-                  entryModal === 'gave' ? 'text-rose-700' : 'text-emerald-700'
-                }`}
-              >
-                {entryModal === 'gave' ? 'Paise Diye (You Gave)' : 'Paise Mile (You Got)'}
-              </h2>
-              <button onClick={() => setEntryModal(null)} className="p-0.5 text-slate-400">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveEntry} className="flex flex-col min-h-0 flex-1">
-              <div className="overflow-y-auto px-3 py-2 space-y-1.5 min-h-0 flex-1">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      required
-                      autoFocus
-                      value={amountRs}
-                      onChange={(e) => setAmountRs(e.target.value)}
-                      placeholder="₹ Kitne Paise"
-                      aria-label="Amount in Rupees"
-                      className="flex-1 min-w-0 px-3 py-2 border-2 border-slate-300 focus:border-teal-600 rounded-xl text-xl font-extrabold text-center tracking-tight"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!showCalculator && amountRs) setCalcExpr(amountRs);
-                        setShowCalculator((v) => !v);
-                      }}
-                      title="Calculator"
-                      className={`px-2.5 py-1.5 rounded-xl border-2 shrink-0 flex items-center gap-1 ${
-                        showCalculator
-                          ? 'bg-teal-700 text-white border-teal-700'
-                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
-                      }`}
-                    >
-                      <Calculator className="h-4 w-4" />
-                      <span className="text-[11px] font-bold">Calc</span>
-                    </button>
-                  </div>
-                  {showCalculator && (() => {
-                    const calcPreview = evaluateCalcExpr(calcExpr);
-                    return (
-                      <div className="mt-1.5 p-2 bg-slate-100 rounded-xl border border-slate-200 space-y-1">
-                        <div className="bg-white px-2.5 py-1 rounded-lg border border-slate-200 text-right font-mono text-xs font-bold text-slate-800 min-h-[26px] flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-slate-500">
-                            {calcPreview !== null ? `Total: ₹${calcPreview}` : ''}
-                          </span>
-                          <span className="truncate">{calcExpr || '0'}</span>
-                        </div>
-                        <div className="grid grid-cols-4 gap-1">
-                          {['7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', 'C', '0', '.', '/'].map((key) => (
-                            <button
-                              key={key}
-                              type="button"
-                              onClick={() => {
-                                if (key === 'C') handleCalcInput('');
-                                else handleCalcInput(calcExpr + key);
-                              }}
-                              className={`py-1 rounded-lg text-xs font-bold ${
-                                ['+', '-', '*', '/'].includes(key)
-                                  ? 'bg-amber-100 text-amber-900'
-                                  : key === 'C'
-                                  ? 'bg-rose-100 text-rose-700'
-                                  : 'bg-white text-slate-800 border border-slate-200'
-                              }`}
-                            >
-                              {key}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="grid grid-cols-2 gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleCalcInput(calcExpr.slice(0, -1))}
-                            className="py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700"
-                          >
-                            ⌫ Back
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const total = evaluateCalcExpr(calcExpr);
-                              if (total !== null) {
-                                setAmountRs(String(total));
-                                setCalcExpr(String(total));
-                              }
-                              setShowCalculator(false);
-                            }}
-                            className="py-1 bg-teal-700 text-white rounded-lg text-[11px] font-bold"
-                          >
-                            = Use Total
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                  {entryModal === 'got' && balance.totalDuePaise > 0 && (
-                    <div className="flex items-center justify-center mt-1">
+      {/* Full-Screen Khatabook Mobile Entry Form + Sticky Save & Calculator Keypad */}
+      {entryModal && (() => {
+        const liveTitleRupees =
+          newAmountPaise > 0
+            ? (newAmountPaise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+            : '0';
+        const isGave = entryModal === 'gave';
+        const canSaveEntry = newAmountPaise > 0 && (!wouldExceedLimit || limitConfirmed);
+        const hasOperator = /[+\-*/×÷%]/.test(calcExpr);
+
+        const handleBillUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = () => setBillPhotoUrl(reader.result as string);
+          reader.readAsDataURL(file);
+        };
+
+        const appendCalcKey = (key: string) => {
+          if (key === 'C') {
+            if (calcExpr === '' && amountRs === '') {
+              setCalcMemory(0);
+            } else {
+              handleCalcInput('');
+            }
+            return;
+          }
+          if (key === 'M+') {
+            const val = Number(amountRs) || 0;
+            setCalcMemory((m) => Math.round((m + val) * 100) / 100);
+            return;
+          }
+          if (key === 'M-') {
+            const val = Number(amountRs) || 0;
+            setCalcMemory((m) => Math.round((m - val) * 100) / 100);
+            return;
+          }
+          if (key === 'BACK') {
+            const base = calcExpr || amountRs;
+            handleCalcInput(base.slice(0, -1));
+            return;
+          }
+          if (key === '=') {
+            const total = evaluateCalcExpr((calcExpr || amountRs).replace(/[+\-*/×÷]+$/, ''));
+            if (total !== null) {
+              setCalcExpr(String(total));
+              setAmountRs(String(total));
+            }
+            return;
+          }
+          const current = calcExpr || amountRs;
+          const isOp = ['+', '-', '×', '÷'].includes(key);
+          if (isOp) {
+            if (!current) return;
+            if (/[+\-*/×÷]$/.test(current)) {
+              handleCalcInput(current.slice(0, -1) + key);
+              return;
+            }
+          }
+          handleCalcInput(current + key);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex justify-center bg-slate-50">
+            <form
+              onSubmit={handleSaveEntry}
+              className="w-full max-w-md h-[100dvh] flex flex-col bg-slate-50 overflow-hidden"
+            >
+              {/* Top Title Header */}
+              <div className="shrink-0 bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEntryModal(null)}
+                  className="p-1.5 -ml-1 rounded-lg hover:bg-slate-100 text-slate-700 shrink-0"
+                  aria-label="Back"
+                >
+                  <ArrowLeft className="h-5 w-5" />
+                </button>
+                <h2
+                  className={`text-sm font-extrabold truncate flex-1 ${
+                    isGave ? 'text-rose-700' : 'text-emerald-700'
+                  }`}
+                >
+                  {isGave
+                    ? `Paise Diye ₹ ${liveTitleRupees} ko ${party.name}`
+                    : `Paise Mile ₹ ${liveTitleRupees} se ${party.name}`}
+                </h2>
+              </div>
+
+              {/* Upper Form Fields (Fits cleanly on 1 screen with zero scroll) */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-1.5">
+                {/* Big Amount Box */}
+                <div className="bg-white border-2 border-slate-200 focus-within:border-teal-600 rounded-xl px-3 py-2 flex items-center justify-between gap-2 shadow-2xs">
+                  <span
+                    className={`text-2xl font-extrabold shrink-0 ${
+                      isGave ? 'text-rose-600' : 'text-emerald-600'
+                    }`}
+                  >
+                    ₹
+                  </span>
+                  <input
+                    type="text"
+                    inputMode="none"
+                    value={calcExpr || amountRs}
+                    onChange={(e) => {
+                      const val = e.target.value.replace(/[^0-9.+\-*/×÷%]/g, '');
+                      handleCalcInput(val);
+                    }}
+                    placeholder="0"
+                    aria-label="Amount in Rupees"
+                    className={`flex-1 min-w-0 bg-transparent text-2xl font-extrabold tracking-tight focus:outline-none ${
+                      isGave ? 'text-rose-700' : 'text-emerald-700'
+                    }`}
+                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {hasOperator && newAmountPaise > 0 && (
+                      <span className="text-xs font-extrabold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md">
+                        = ₹{liveTitleRupees}
+                      </span>
+                    )}
+                    {calcMemory !== 0 && (
                       <button
                         type="button"
-                        onClick={() => setAmountRs(String(balance.totalDuePaise / 100))}
-                        className="px-2.5 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-full text-[11px] font-bold"
+                        onClick={() => handleCalcInput(String(Math.max(0, calcMemory)))}
+                        className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded"
+                        title="Recall Memory"
                       >
-                        Poora Baaki ({formatRupees(balance.totalDuePaise)})
+                        M:{calcMemory}
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
 
-                {entryModal === 'got' && (
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(['cash', 'upi', 'bank'] as const).map((m) => (
+                {/* Payment Mode & Poora Baaki quick row for Paise Mile */}
+                {!isGave && (
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="grid grid-cols-3 gap-1 flex-1">
+                      {(['cash', 'upi', 'bank'] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setPaymentMode(m)}
+                          className={`py-1 rounded-lg text-[11px] font-bold uppercase border ${
+                            paymentMode === m
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                    {balance.totalDuePaise > 0 && (
                       <button
-                        key={m}
                         type="button"
-                        onClick={() => setPaymentMode(m)}
-                        className={`py-1 rounded-lg text-[11px] font-bold uppercase border ${
-                          paymentMode === m
-                            ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
-                            : 'border-slate-200 text-slate-600'
-                        }`}
+                        onClick={() => handleCalcInput(String(balance.totalDuePaise / 100))}
+                        className="px-2.5 py-1 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg text-[11px] font-bold shrink-0"
                       >
-                        {m}
+                        Poora {formatRupees(balance.totalDuePaise)}
                       </button>
-                    ))}
+                    )}
                   </div>
                 )}
 
@@ -1203,8 +1263,8 @@ function PartyLedgerContent() {
                     <div className="flex items-start gap-1.5 text-[11px] font-bold text-rose-800">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                       <span>
-                        Limit paar ho rahi hai! Pehle hi {formatRupees(balance.totalDuePaise)} baaki hai,
-                        limit {formatRupees(party.creditLimitPaise!)}. Phir bhi entry karni hai?
+                        Limit paar ho rahi hai! Pehle hi {formatRupees(balance.totalDuePaise)} baaki,
+                        limit {formatRupees(party.creditLimitPaise!)}. Phir bhi entry karein?
                       </span>
                     </div>
                     <label className="flex items-center gap-2 text-[11px] font-bold text-rose-900 bg-white border border-rose-200 rounded-lg px-2 py-1 cursor-pointer">
@@ -1220,65 +1280,132 @@ function PartyLedgerContent() {
                       type="text"
                       value={limitOverrideReason}
                       onChange={(e) => setLimitOverrideReason(e.target.value)}
+                      onFocus={() => setIsNoteFocused(true)}
+                      onBlur={() => setIsNoteFocused(false)}
                       placeholder="Reason (optional)..."
                       className="w-full px-2 py-1 border border-rose-200 rounded-lg text-[11px] bg-white"
                     />
                   </div>
                 )}
 
-                <input
-                  type="text"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Note / Kya-kya liya (optional)..."
-                  aria-label="Note or description"
-                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded-xl text-xs font-medium"
-                />
+                {/* Note / Details + Voice Mic */}
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    onFocus={() => setIsNoteFocused(true)}
+                    onBlur={() => setIsNoteFocused(false)}
+                    placeholder="Items, bill no., quantity"
+                    aria-label="Note or description"
+                    className="w-full pl-3 pr-9 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-teal-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (isRecording && mediaRecorder) {
+                        mediaRecorder.stop();
+                        setIsRecording(false);
+                        return;
+                      }
+                      try {
+                        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                        const mr = new MediaRecorder(stream);
+                        const chunks: BlobPart[] = [];
+                        mr.ondataavailable = (ev) => chunks.push(ev.data);
+                        mr.onstop = () => {
+                          const blob = new Blob(chunks, { type: 'audio/webm' });
+                          const reader = new FileReader();
+                          reader.onload = () => setVoiceNoteUrl(reader.result as string);
+                          reader.readAsDataURL(blob);
+                          stream.getTracks().forEach((t) => t.stop());
+                        };
+                        mr.start();
+                        setMediaRecorder(mr);
+                        setIsRecording(true);
+                      } catch {
+                        alert('Microphone permission nahi mili.');
+                      }
+                    }}
+                    title="Voice Note"
+                    className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-lg ${
+                      isRecording
+                        ? 'bg-rose-100 text-rose-700'
+                        : voiceNoteUrl
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
 
-                <div className="grid grid-cols-2 gap-1.5">
+                {/* Date + Bill Photo + PDF row */}
+                <div className="grid grid-cols-12 gap-1.5">
                   <input
                     type="date"
                     value={entryDate}
                     onChange={(e) => setEntryDate(e.target.value)}
                     aria-label="Entry Date"
-                    className="w-full px-2 py-1.5 border border-slate-300 rounded-xl text-xs font-medium bg-white"
+                    className="col-span-5 px-2 py-1.5 bg-white border border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700"
                   />
-                  <label className="flex items-center justify-center gap-1 w-full px-2 py-1.5 border border-dashed border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <label className="col-span-4 flex items-center justify-center gap-1 px-2 py-1.5 bg-white border border-dashed border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
                     <Camera className="h-3.5 w-3.5 text-teal-700 shrink-0" />
-                    <span className="truncate">{billPhotoUrl ? 'Photo ✓' : 'Bill Photo'}</span>
+                    <span className="truncate">
+                      {billPhotoUrl && !billPhotoUrl.startsWith('data:application/pdf') ? 'Photo ✓' : 'Bill Photo'}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
                       capture="environment"
                       className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        const reader = new FileReader();
-                        reader.onload = () => setBillPhotoUrl(reader.result as string);
-                        reader.readAsDataURL(file);
-                      }}
+                      onChange={handleBillUpload}
+                    />
+                  </label>
+                  <label className="col-span-3 flex items-center justify-center gap-1 px-2 py-1.5 bg-white border border-dashed border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <FileText className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                    <span className="truncate">
+                      {billPhotoUrl?.startsWith('data:application/pdf') ? 'PDF ✓' : 'PDF'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      className="hidden"
+                      onChange={handleBillUpload}
                     />
                   </label>
                 </div>
+
                 {billPhotoUrl && (
-                  <div className="flex items-center gap-2">
-                    <img
-                      src={billPhotoUrl}
-                      alt="Bill preview"
-                      className="h-10 w-10 object-cover rounded-lg border border-slate-200"
-                    />
+                  <div className="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-2.5 py-1">
+                    <div className="flex items-center gap-2">
+                      {billPhotoUrl.startsWith('data:application/pdf') ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-800">
+                          <FileText className="h-3.5 w-3.5" /> PDF Bill Attached ✓
+                        </span>
+                      ) : (
+                        <>
+                          <img
+                            src={billPhotoUrl}
+                            alt="Bill preview"
+                            className="h-8 w-8 object-cover rounded border border-slate-200"
+                          />
+                          <span className="text-[11px] font-semibold text-emerald-700">Bill Photo ✓</span>
+                        </>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => setBillPhotoUrl(undefined)}
-                      className="text-[11px] font-semibold text-rose-600"
+                      className="text-[11px] font-bold text-rose-600"
                     >
-                      Photo Hatayein
+                      Hatayein
                     </button>
                   </div>
                 )}
 
-                <div className="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                {/* Message Option (Default ON) + WhatsApp / SMS */}
+                <div className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
                   <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1288,7 +1415,7 @@ function PartyLedgerContent() {
                     />
                     <span>Message bhejein</span>
                   </label>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] shrink-0">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] shrink-0">
                     {(['whatsapp', 'sms'] as const).map((ch) => (
                       <button
                         key={ch}
@@ -1305,89 +1432,99 @@ function PartyLedgerContent() {
                     ))}
                   </div>
                 </div>
+              </div>
 
-                {showExtraEntryFields && (
-                  <div className="space-y-2 pt-1 border-t border-slate-100">
-                    <div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          if (isRecording && mediaRecorder) {
-                            mediaRecorder.stop();
-                            setIsRecording(false);
-                            return;
-                          }
-                          try {
-                            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-                            const mr = new MediaRecorder(stream);
-                            const chunks: BlobPart[] = [];
-                            mr.ondataavailable = (ev) => chunks.push(ev.data);
-                            mr.onstop = () => {
-                              const blob = new Blob(chunks, { type: 'audio/webm' });
-                              const reader = new FileReader();
-                              reader.onload = () => setVoiceNoteUrl(reader.result as string);
-                              reader.readAsDataURL(blob);
-                              stream.getTracks().forEach((t) => t.stop());
-                            };
-                            mr.start();
-                            setMediaRecorder(mr);
-                            setIsRecording(true);
-                          } catch {
-                            alert('Microphone permission nahi mili.');
-                          }
-                        }}
-                        className={`flex items-center justify-center gap-2 w-full py-1.5 border rounded-xl text-xs font-medium ${
-                          isRecording
-                            ? 'border-rose-400 bg-rose-50 text-rose-700'
-                            : 'border-dashed border-slate-300 text-slate-700 hover:bg-slate-50'
-                        }`}
-                      >
-                        {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-4 w-4 text-teal-700" />}
-                        <span>{isRecording ? 'Recording Rokein' : voiceNoteUrl ? 'Voice Note Record Karein (Recorded ✓)' : 'Voice Note Record Karein'}</span>
-                      </button>
+              {/* Pinned Bottom SAVE Button + Built-in Khatabook Calculator Keypad */}
+              <div className="shrink-0 bg-white border-t border-slate-200 px-2.5 pt-2 pb-2 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={!canSaveEntry}
+                    className={`flex-1 py-2.5 rounded-xl font-extrabold text-sm transition-colors ${
+                      !canSaveEntry
+                        ? isGave
+                          ? 'bg-rose-200 text-rose-400 cursor-not-allowed'
+                          : 'bg-emerald-200 text-emerald-500 cursor-not-allowed'
+                        : isGave
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-sm'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                    }`}
+                  >
+                    SAVE
+                  </button>
+                  {isNoteFocused && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setIsNoteFocused(false);
+                        if (document.activeElement instanceof HTMLElement) {
+                          document.activeElement.blur();
+                        }
+                      }}
+                      className="px-2.5 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0"
+                    >
+                      <Calculator className="h-4 w-4" />
+                      <span>Calc</span>
+                    </button>
+                  )}
+                </div>
+
+                {!isNoteFocused && (
+                  <div className="space-y-1 select-none">
+                    <div className="grid grid-cols-5 gap-1">
+                      {[
+                        { label: 'C', val: 'C', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
+                        { label: 'M+', val: 'M+', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+                        { label: 'M-', val: 'M-', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
+                        { label: '%', val: '%', cls: 'bg-amber-50 text-amber-800 border-amber-200' },
+                        { label: '⌫', val: 'BACK', cls: 'bg-slate-100 text-slate-800 border-slate-200' },
+                      ].map((btn) => (
+                        <button
+                          key={btn.label}
+                          type="button"
+                          onClick={() => appendCalcKey(btn.val)}
+                          className={`py-1.5 rounded-lg border text-xs font-extrabold active:scale-95 ${btn.cls}`}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
                     </div>
 
-                    {entryModal === 'gave' && (
-                      <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-200 text-xs space-y-1">
-                        <div className="font-semibold text-slate-700">Terms Snapshot:</div>
-                        <div className="text-slate-600">
-                          Grace: <span className="font-semibold">{effectivePolicy.graceValue} {effectivePolicy.graceUnit}</span> (till {formatDateIN(previewFreeTill)})
-                        </div>
-                        <div className="text-slate-600">
-                          Rate:{' '}
-                          {effectivePolicy.interestEnabled
-                            ? `${effectivePolicy.ratePercent}% per ${effectivePolicy.ratePeriod === 'monthly' ? 'month' : 'year'} (${effectivePolicy.interestType})`
-                            : '0% (No interest)'}
-                        </div>
-                      </div>
-                    )}
+                    <div className="grid grid-cols-4 gap-1">
+                      {[
+                        '7', '8', '9', '÷',
+                        '4', '5', '6', '×',
+                        '1', '2', '3', '-',
+                        '0', '.', '=', '+',
+                      ].map((key) => {
+                        const isOp = ['÷', '×', '-', '+'].includes(key);
+                        const isEq = key === '=';
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => appendCalcKey(key)}
+                            className={`py-2 rounded-lg border text-sm font-extrabold active:scale-95 ${
+                              isEq
+                                ? 'bg-teal-700 text-white border-teal-700'
+                                : isOp
+                                ? 'bg-amber-50 text-amber-900 border-amber-200'
+                                : 'bg-slate-50 text-slate-900 border-slate-200'
+                            }`}
+                          >
+                            {key}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
-
-              <div className="shrink-0 px-3 pb-2.5 pt-1.5 border-t border-slate-100 bg-white space-y-1">
-                <button
-                  type="submit"
-                  className={`w-full py-3 rounded-xl font-extrabold text-sm text-white shadow-sm ${
-                    entryModal === 'gave' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                  }`}
-                >
-                  {entryModal === 'gave' ? 'Save — Paise Diye' : 'Save — Paise Mile'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowExtraEntryFields((v) => !v)}
-                  className="w-full py-0.5 text-[10px] font-semibold text-slate-500 hover:text-slate-700"
-                >
-                  {showExtraEntryFields
-                    ? 'Kam Details Dikhayein ▴'
-                    : 'Voice Note / Byaaj Terms dekhein ▾'}
-                </button>
-              </div>
             </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Waiver Modal */}
       {waiverModal && (
