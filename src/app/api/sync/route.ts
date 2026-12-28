@@ -166,6 +166,100 @@ function buildPartyTags(payload: {
   return tags;
 }
 
+function buildPartyDbRow(p: Record<string, unknown>, bookId: string) {
+  return {
+    ...(isUuid(p.id) ? { id: p.id } : {}),
+    book_id: bookId,
+    type: p.type === 'supplier' ? 'supplier' : 'customer',
+    name: String(p.name || 'Customer'),
+    phone: p.phone ? String(p.phone) : null,
+    address: p.address ?? null,
+    notes: p.notes ?? null,
+    tags: buildPartyTags({
+      gstin: typeof p.gstin === 'string' ? p.gstin : undefined,
+      dueDate: typeof p.dueDate === 'string' ? p.dueDate : undefined,
+      promiseDate: typeof p.promiseDate === 'string' ? p.promiseDate : undefined,
+      messageLanguage: typeof p.messageLanguage === 'string' ? p.messageLanguage : undefined,
+      isDeleted: Boolean(p.isDeleted),
+      isArchived: Boolean(p.isArchived),
+    }),
+    credit_limit_paise: p.creditLimitPaise ?? null,
+    interest_override: p.interestOverride ?? null,
+    reminder_opt_out: Boolean(p.reminderOptOut),
+    is_archived: Boolean(p.isArchived || p.isDeleted),
+    ...(typeof p.createdAt === 'string' && !Number.isNaN(Date.parse(p.createdAt))
+      ? { created_at: p.createdAt }
+      : {}),
+  };
+}
+
+function buildTxDbRow(t: Record<string, unknown>, bookId: string, forceImported = false) {
+  const rawSnap = ((t.policySnapshot as Record<string, unknown>) ?? {}) as Record<string, unknown>;
+  const isImp = forceImported || Boolean(t.isImported) || Boolean(rawSnap._isImported);
+  const snapshotWithMeta = {
+    ...rawSnap,
+    ...(t.paymentMode ? { _paymentMode: t.paymentMode } : {}),
+    ...(isImp ? { _isImported: true, interestEnabled: false, ratePercent: 0 } : {}),
+  };
+  return {
+    ...(isUuid(t.id) ? { id: t.id } : {}),
+    book_id: bookId,
+    party_id: t.partyId,
+    direction: t.direction === 'got' ? 'got' : 'gave',
+    amount_paise: t.amountPaise,
+    entry_date: t.entryDate,
+    due_date: t.dueDate ?? t.entryDate,
+    interest_free_till: t.interestFreeTill ?? t.entryDate,
+    policy_snapshot: snapshotWithMeta,
+    note: t.note ?? null,
+    bill_photo_path: t.billPhotoUrl ?? null,
+    is_opening_balance: forceImported ? false : Boolean(t.isOpeningBalance),
+    is_void: Boolean(t.isVoid),
+    ...(t.voidReason ? { void_reason: String(t.voidReason) } : {}),
+    ...(typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt))
+      ? { created_at: t.createdAt }
+      : {}),
+  };
+}
+
+async function upsertPartiesInChunks(
+  sb: SupabaseClient,
+  parties: Record<string, unknown>[],
+  bookId: string
+) {
+  for (let i = 0; i < parties.length; i += 200) {
+    const chunk = parties.slice(i, i + 200).map((p) => buildPartyDbRow(p, bookId));
+    const { error } = await sb.from('parties').upsert(chunk, { onConflict: 'id' });
+    if (error) throw error;
+  }
+}
+
+async function upsertTxsInChunks(
+  sb: SupabaseClient,
+  transactions: Record<string, unknown>[],
+  bookId: string,
+  forceImported = false
+) {
+  for (let i = 0; i < transactions.length; i += 250) {
+    const chunk = transactions
+      .slice(i, i + 250)
+      .map((t) => buildTxDbRow(t, bookId, forceImported));
+    const { error } = await sb.from('transactions').upsert(chunk, { onConflict: 'id' });
+    if (error) throw error;
+  }
+}
+
+async function markPurgedTxsInChunks(sb: SupabaseClient, txIds: string[]) {
+  for (let i = 0; i < txIds.length; i += 200) {
+    const chunk = txIds.slice(i, i + 200);
+    const { error } = await sb
+      .from('transactions')
+      .update({ is_void: true, void_reason: 'PURGED_FROM_UI' })
+      .in('id', chunk);
+    if (error) throw error;
+  }
+}
+
 export async function POST(req: Request) {
   try {
     const sb = getAdminClient();
@@ -417,62 +511,89 @@ export async function POST(req: Request) {
         : [];
 
       if (newParties.length > 0) {
-        const partyRows = newParties.map((p: Record<string, unknown>) => ({
-          ...(isUuid(p.id) ? { id: p.id } : {}),
-          book_id: bookId,
-          type: p.type === 'supplier' ? 'supplier' : 'customer',
-          name: String(p.name || 'Customer'),
-          phone: p.phone ? String(p.phone) : null,
-          address: p.address ?? null,
-          tags: buildPartyTags({
-            gstin: typeof p.gstin === 'string' ? p.gstin : undefined,
-            dueDate: typeof p.dueDate === 'string' ? p.dueDate : undefined,
-            promiseDate: typeof p.promiseDate === 'string' ? p.promiseDate : undefined,
-            messageLanguage: typeof p.messageLanguage === 'string' ? p.messageLanguage : undefined,
-          }),
-          credit_limit_paise: p.creditLimitPaise ?? null,
-          interest_override: p.interestOverride ?? null,
-          reminder_opt_out: Boolean(p.reminderOptOut),
-          is_archived: false,
-        }));
-        const { error: partyErr } = await sb
-          .from('parties')
-          .upsert(partyRows, { onConflict: 'id' });
-        if (partyErr) throw partyErr;
+        await upsertPartiesInChunks(sb, newParties as Record<string, unknown>[], bookId);
       }
-
       if (removedOpeningTxIds.length > 0) {
-        for (let i = 0; i < removedOpeningTxIds.length; i += 100) {
-          const chunk = removedOpeningTxIds.slice(i, i + 100);
-          const { error: remErr } = await sb
-            .from('transactions')
-            .update({ is_void: true, void_reason: 'PURGED_FROM_UI' })
-            .in('id', chunk);
-          if (remErr) throw remErr;
-        }
+        await markPurgedTxsInChunks(sb, removedOpeningTxIds);
+      }
+      if (newTransactions.length > 0) {
+        await upsertTxsInChunks(sb, newTransactions as Record<string, unknown>[], bookId, true);
+      }
+    } else if (type === 'BATCH_SYNC') {
+      const partiesList = Array.isArray(payload?.parties) ? payload.parties : [];
+      const removedOpeningTxIds = Array.isArray(payload?.removedOpeningTxIds)
+        ? (payload.removedOpeningTxIds as unknown[]).filter(isUuid)
+        : [];
+      const txList = Array.isArray(payload?.transactions) ? payload.transactions : [];
+
+      if (partiesList.length > 0) {
+        await upsertPartiesInChunks(sb, partiesList as Record<string, unknown>[], bookId);
+      }
+      if (removedOpeningTxIds.length > 0) {
+        await markPurgedTxsInChunks(sb, removedOpeningTxIds);
+      }
+      if (txList.length > 0) {
+        await upsertTxsInChunks(sb, txList as Record<string, unknown>[], bookId, false);
+      }
+    } else if (type === 'RESTORE_BACKUP') {
+      const partiesList = Array.isArray(payload?.parties) ? payload.parties : [];
+      const txList = Array.isArray(payload?.transactions) ? payload.transactions : [];
+      const adjList = Array.isArray(payload?.adjustments) ? payload.adjustments : [];
+
+      // Overwrite existing server book data cleanly in FK-safe order (no union-merge resurrection)
+      const { error: delAdjErr } = await sb.from('adjustments').delete().eq('book_id', bookId);
+      if (delAdjErr) throw delAdjErr;
+
+      const { error: delTxErr } = await sb.from('transactions').delete().eq('book_id', bookId);
+      if (delTxErr) throw delTxErr;
+
+      const { error: delPartyErr } = await sb.from('parties').delete().eq('book_id', bookId);
+      if (delPartyErr) throw delPartyErr;
+
+      if (payload?.book && typeof payload.book === 'object') {
+        const b = payload.book as Record<string, unknown>;
+        const { error: bookErr } = await sb
+          .from('books')
+          .update({
+            ...(b.name ? { name: String(b.name) } : {}),
+            ...(b.shopName ? { shop_name: String(b.shopName) } : {}),
+            ...(b.upiId ? { upi_id: resolveUpiId(String(b.upiId)) } : {}),
+            ...(b.phone !== undefined ? { phone: b.phone ? String(b.phone) : null } : {}),
+            ...(b.defaultPolicy ? { default_policy: b.defaultPolicy } : {}),
+          })
+          .eq('id', bookId);
+        if (bookErr) throw bookErr;
       }
 
-      if (newTransactions.length > 0) {
-        for (let i = 0; i < newTransactions.length; i += 200) {
-          const chunk = newTransactions.slice(i, i + 200).map((t: Record<string, unknown>) => ({
-            ...(isUuid(t.id) ? { id: t.id } : {}),
+      if (partiesList.length > 0) {
+        await upsertPartiesInChunks(sb, partiesList as Record<string, unknown>[], bookId);
+      }
+      if (txList.length > 0) {
+        await upsertTxsInChunks(sb, txList as Record<string, unknown>[], bookId, false);
+      }
+      if (adjList.length > 0) {
+        const validTxIds = new Set(
+          txList
+            .map((t: Record<string, unknown>) => String(t.id ?? ''))
+            .filter(isUuid)
+        );
+        for (let i = 0; i < adjList.length; i += 200) {
+          const chunk = adjList.slice(i, i + 200).map((a: Record<string, unknown>) => ({
+            ...(isUuid(a.id) ? { id: a.id } : {}),
             book_id: bookId,
-            party_id: t.partyId,
-            direction: t.direction === 'got' ? 'got' : 'gave',
-            amount_paise: t.amountPaise,
-            entry_date: t.entryDate,
-            due_date: t.dueDate ?? t.entryDate,
-            interest_free_till: t.interestFreeTill ?? t.entryDate,
-            policy_snapshot: t.policySnapshot ?? {},
-            note: t.note ?? null,
-            bill_photo_path: null,
-            is_opening_balance: false,
-            is_void: false,
+            party_id: a.partyId,
+            transaction_id:
+              isUuid(a.transactionId) && validTxIds.has(String(a.transactionId))
+                ? a.transactionId
+                : null,
+            type: a.type === 'settlement_discount' ? 'settlement_discount' : 'waiver',
+            amount_paise: a.amountPaise,
+            reason: String(a.reason || 'Backup adjustment'),
           }));
-          const { error: txErr } = await sb
-            .from('transactions')
+          const { error: adjErr } = await sb
+            .from('adjustments')
             .upsert(chunk, { onConflict: 'id' });
-          if (txErr) throw txErr;
+          if (adjErr) throw adjErr;
         }
       }
     } else if (type === 'ADD_WAIVER') {

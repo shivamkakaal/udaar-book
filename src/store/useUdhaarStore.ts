@@ -24,6 +24,13 @@ import {
   planOldEntriesImport,
   normalizePartyNameKey,
 } from '@/lib/csvImport';
+import {
+  QueuedSyncItem,
+  coalesceSyncQueue,
+  countSyncOperations,
+  detectImportedTxIds,
+  getRetryDelayMs,
+} from '@/lib/syncHelpers';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
 export type PartySortBy = 'recent' | 'highest' | 'least' | 'name' | 'oldest';
@@ -84,6 +91,7 @@ export interface Transaction {
   voiceNoteUrl?: string;
   paymentMode?: 'cash' | 'upi' | 'bank';
   isOpeningBalance?: boolean;
+  isImported?: boolean;
   isVoid: boolean;
   voidReason?: string;
   archivedFromUi?: boolean;
@@ -155,10 +163,18 @@ export function resolvePartyPolicy(
 }
 
 export function resolveEffectiveTxPolicy(
-  tx: Pick<Transaction, 'isOpeningBalance' | 'policySnapshot'>,
+  tx: Pick<Transaction, 'isOpeningBalance' | 'isImported' | 'policySnapshot'>,
   bookPolicy: InterestPolicySnapshot,
   partyOverride?: Partial<InterestPolicySnapshot> | null
 ): InterestPolicySnapshot {
+  if (tx.isImported || tx.policySnapshot?._isImported) {
+    return {
+      ...tx.policySnapshot,
+      interestEnabled: false,
+      ratePercent: 0,
+      _isImported: true,
+    };
+  }
   if (tx.isOpeningBalance) {
     return resolvePartyPolicy(bookPolicy, partyOverride);
   }
@@ -420,6 +436,12 @@ interface UdhaarState {
     skippedDuplicates: number;
     error?: string;
   };
+  restoreFromBackup: (backup: {
+    books?: Book[];
+    parties: Party[];
+    transactions: Transaction[];
+    adjustments?: Adjustment[];
+  }) => Promise<{ ok: boolean; error?: string }>;
   editParty: (
     partyId: string,
     updates: {
@@ -475,13 +497,56 @@ interface UdhaarState {
 }
 
 const OFFLINE_QUEUE_KEY = 'udhaar_offline_queue';
-
-type QueuedSyncItem = { type: string; payload: unknown; audit?: unknown };
+const MAX_LOCAL_AUDIT_LOGS = 120;
 
 let isFlushingQueue = false;
 let isHydrating = false;
+let hydrateStartedAt = 0;
 let lastHydrateSuccessAt = 0;
+let syncEpoch = 0;
+let activeHydrateController: AbortController | null = null;
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryAttempt = 0;
 const inFlightSyncPromises = new Set<Promise<void>>();
+let inFlightOpsCount = 0;
+
+function clearRetryTimer(resetAttempt = false) {
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  if (resetAttempt) {
+    retryAttempt = 0;
+  }
+}
+
+function markImportedTransactions(txs: Transaction[], auditLogs: AuditLog[]): Transaction[] {
+  if (txs.length === 0) return txs;
+  const importedIds = detectImportedTxIds(txs, auditLogs);
+  if (importedIds.size === 0) return txs;
+  let changed = false;
+  const next = txs.map((t) => {
+    if (!importedIds.has(t.id)) return t;
+    const alreadyClean =
+      t.isImported &&
+      t.policySnapshot?._isImported === true &&
+      t.policySnapshot?.interestEnabled === false &&
+      t.policySnapshot?.ratePercent === 0;
+    if (alreadyClean) return t;
+    changed = true;
+    return {
+      ...t,
+      isImported: true,
+      policySnapshot: {
+        ...t.policySnapshot,
+        interestEnabled: false,
+        ratePercent: 0,
+        _isImported: true,
+      },
+    };
+  });
+  return changed ? next : txs;
+}
 
 export function readOfflineQueue(): QueuedSyncItem[] {
   if (typeof window === 'undefined') return [];
@@ -508,25 +573,95 @@ function writeOfflineQueue(queue: QueuedSyncItem[]) {
   }
 }
 
+function normalizeAndCoalesceQueue(
+  queue: QueuedSyncItem[],
+  importedTxIds?: Set<string>
+): QueuedSyncItem[] {
+  if (queue.length === 0) return [];
+  const normalized =
+    importedTxIds && importedTxIds.size > 0
+      ? queue.map((item) => {
+          if (item.type === 'ADD_TRANSACTION' && item.payload && typeof item.payload === 'object') {
+            const tx = item.payload as Transaction;
+            if (importedTxIds.has(tx.id)) {
+              return {
+                ...item,
+                payload: {
+                  ...tx,
+                  isImported: true,
+                  policySnapshot: {
+                    ...tx.policySnapshot,
+                    interestEnabled: false,
+                    ratePercent: 0,
+                    _isImported: true,
+                  },
+                },
+              };
+            }
+          }
+          return item;
+        })
+      : queue;
+  return coalesceSyncQueue(normalized, 200, 250);
+}
+
+function currentPendingCount(): number {
+  return countSyncOperations(readOfflineQueue()) + inFlightOpsCount;
+}
+
+function scheduleSyncRetry() {
+  if (typeof window === 'undefined' || !navigator.onLine) return;
+  if (readOfflineQueue().length === 0) {
+    clearRetryTimer(true);
+    return;
+  }
+  if (retryTimer || retryAttempt >= 6) return;
+  const delay = getRetryDelayMs(retryAttempt);
+  retryAttempt += 1;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      useUdhaarStore.getState().hydrateFromServer(true);
+    }
+  }, delay);
+}
+
 function enqueueSyncItem(item: QueuedSyncItem, reason?: string) {
   const existing = readOfflineQueue();
   existing.push(item);
-  writeOfflineQueue(existing);
+  const coalesced = coalesceSyncQueue(existing, 200, 250);
+  writeOfflineQueue(coalesced);
   const offline = typeof navigator !== 'undefined' && !navigator.onLine;
   useUdhaarStore.setState({
-    pendingSyncCount: existing.length + inFlightSyncPromises.size,
+    pendingSyncCount: countSyncOperations(coalesced) + inFlightOpsCount,
     syncStatus: offline ? 'offline' : reason ? 'error' : 'connected',
     syncError: offline ? null : reason ?? null,
     syncJustCompleted: false,
   });
+  if (!offline) {
+    scheduleSyncRetry();
+  }
 }
 
-async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?: string }> {
+async function sendSyncItem(
+  item: QueuedSyncItem,
+  externalSignal?: AbortSignal
+): Promise<{ ok: boolean; error?: string }> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { ok: false, error: 'Internet band hai (Offline)' };
   }
+  const isBatch =
+    item.type === 'BATCH_SYNC' ||
+    item.type === 'IMPORT_OLD_ENTRIES' ||
+    item.type === 'RESTORE_BACKUP';
+  const timeoutMs = isBatch ? 25000 : 10000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch('/api/sync', {
       method: 'POST',
@@ -548,81 +683,182 @@ async function sendSyncItem(item: QueuedSyncItem): Promise<{ ok: boolean; error?
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'Network error',
+      error:
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Sync timeout — dobara koshish ho rahi hai'
+          : err instanceof Error
+          ? err.message
+          : 'Network error',
     };
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
 async function syncToServer(type: string, payload: unknown, audit?: unknown) {
+  const item: QueuedSyncItem = { type, payload, audit };
+  const ops = countSyncOperations([item]);
   const task = (async () => {
-    const item: QueuedSyncItem = { type, payload, audit };
     const result = await sendSyncItem(item);
     if (!result.ok) {
+      inFlightOpsCount = Math.max(0, inFlightOpsCount - ops);
       enqueueSyncItem(item, result.error);
     } else {
+      inFlightOpsCount = Math.max(0, inFlightOpsCount - ops);
+      const pending = countSyncOperations(readOfflineQueue()) + Math.max(0, inFlightOpsCount);
+      if (pending === 0) clearRetryTimer(true);
       useUdhaarStore.setState({
-        syncStatus: 'connected',
+        syncStatus: pending > 0 ? useUdhaarStore.getState().syncStatus : 'connected',
         syncError: null,
         lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        pendingSyncCount: readOfflineQueue().length + Math.max(0, inFlightSyncPromises.size - 1),
+        pendingSyncCount: pending,
       });
     }
   })();
+  inFlightOpsCount += ops;
   inFlightSyncPromises.add(task);
   useUdhaarStore.setState({
-    pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
+    pendingSyncCount: countSyncOperations(readOfflineQueue()) + inFlightOpsCount,
   });
   try {
     await task;
   } finally {
     inFlightSyncPromises.delete(task);
     useUdhaarStore.setState({
-      pendingSyncCount: readOfflineQueue().length + inFlightSyncPromises.size,
+      pendingSyncCount: currentPendingCount(),
     });
   }
 }
 
-export async function flushOfflineQueue(): Promise<{ remaining: number; lastError: string | null }> {
+async function flushBatchChunksDirect(chunks: QueuedSyncItem[]) {
+  if (chunks.length === 0) return;
+  const totalOps = countSyncOperations(chunks);
+  const task = (async () => {
+    inFlightOpsCount += totalOps;
+    useUdhaarStore.setState({
+      syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing',
+      syncError: null,
+      pendingSyncCount: countSyncOperations(readOfflineQueue()) + inFlightOpsCount,
+    });
+
+    let failedAt = -1;
+    let lastError: string | undefined;
+    for (let i = 0; i < chunks.length; i++) {
+      const chunkOps = countSyncOperations([chunks[i]]);
+      const res = await sendSyncItem(chunks[i]);
+      inFlightOpsCount = Math.max(0, inFlightOpsCount - chunkOps);
+      if (!res.ok) {
+        failedAt = i;
+        lastError = res.error;
+        inFlightOpsCount = Math.max(0, inFlightOpsCount - countSyncOperations(chunks.slice(i + 1)));
+        break;
+      }
+      useUdhaarStore.setState({
+        pendingSyncCount: countSyncOperations(readOfflineQueue()) + inFlightOpsCount,
+        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      });
+    }
+
+    if (failedAt >= 0) {
+      const existing = readOfflineQueue();
+      const merged = coalesceSyncQueue([...existing, ...chunks.slice(failedAt)], 200, 250);
+      writeOfflineQueue(merged);
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      useUdhaarStore.setState({
+        pendingSyncCount: countSyncOperations(merged) + inFlightOpsCount,
+        syncStatus: offline ? 'offline' : 'error',
+        syncError: offline ? null : lastError ?? 'Batch sync error',
+      });
+      if (!offline) scheduleSyncRetry();
+    } else {
+      const pending = countSyncOperations(readOfflineQueue()) + inFlightOpsCount;
+      if (pending === 0) clearRetryTimer(true);
+      useUdhaarStore.setState({
+        syncStatus: pending > 0 ? useUdhaarStore.getState().syncStatus : 'connected',
+        syncError: null,
+        syncJustCompleted: pending === 0,
+        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+        pendingSyncCount: pending,
+      });
+    }
+  })();
+
+  inFlightSyncPromises.add(task);
+  try {
+    await task;
+  } finally {
+    inFlightSyncPromises.delete(task);
+    useUdhaarStore.setState({ pendingSyncCount: currentPendingCount() });
+  }
+}
+
+export async function flushOfflineQueue(
+  externalSignal?: AbortSignal
+): Promise<{ remaining: number; lastError: string | null }> {
   if (typeof window === 'undefined') return { remaining: 0, lastError: null };
+  const storeSnap = useUdhaarStore.getState();
+  const importedIds = detectImportedTxIds(storeSnap.transactions, storeSnap.auditLogs);
+  const rawQueue = readOfflineQueue();
+  const queue = normalizeAndCoalesceQueue(rawQueue, importedIds);
+  if (queue.length !== rawQueue.length || importedIds.size > 0) {
+    writeOfflineQueue(queue);
+  }
+
+  const totalPending = countSyncOperations(queue);
   if (!navigator.onLine) {
-    const count = readOfflineQueue().length;
-    useUdhaarStore.setState({ pendingSyncCount: count, syncStatus: 'offline', syncError: null });
-    return { remaining: count, lastError: null };
+    useUdhaarStore.setState({ pendingSyncCount: totalPending, syncStatus: 'offline', syncError: null });
+    return { remaining: totalPending, lastError: null };
   }
   if (isFlushingQueue) {
-    return { remaining: readOfflineQueue().length, lastError: useUdhaarStore.getState().syncError };
+    return { remaining: totalPending, lastError: useUdhaarStore.getState().syncError };
   }
-  const queue = readOfflineQueue();
   if (!queue.length) {
+    clearRetryTimer(true);
     useUdhaarStore.setState({ pendingSyncCount: 0 });
     return { remaining: 0, lastError: null };
   }
 
   isFlushingQueue = true;
   try {
-    const remaining: QueuedSyncItem[] = [];
-    let failed = false;
     let lastError: string | null = null;
-    for (const item of queue) {
-      if (failed) {
-        remaining.push(item);
-        continue;
+    for (let i = 0; i < queue.length; i++) {
+      if (externalSignal?.aborted) {
+        const rest = queue.slice(i);
+        writeOfflineQueue(rest);
+        const remCount = countSyncOperations(rest);
+        useUdhaarStore.setState({ pendingSyncCount: remCount });
+        return { remaining: remCount, lastError: 'Cancelled' };
       }
-      const res = await sendSyncItem(item);
+      const res = await sendSyncItem(queue[i], externalSignal);
       if (!res.ok) {
-        failed = true;
         lastError = res.error ?? 'Sync failed';
-        remaining.push(item);
+        const rest = queue.slice(i);
+        writeOfflineQueue(rest);
+        const remCount = countSyncOperations(rest);
+        useUdhaarStore.setState({
+          pendingSyncCount: remCount,
+          syncError: lastError,
+        });
+        scheduleSyncRetry();
+        return { remaining: remCount, lastError };
       }
+      const nextRest = queue.slice(i + 1);
+      writeOfflineQueue(nextRest);
+      useUdhaarStore.setState({
+        pendingSyncCount: countSyncOperations(nextRest) + inFlightOpsCount,
+        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      });
     }
-    writeOfflineQueue(remaining);
+    writeOfflineQueue([]);
+    clearRetryTimer(true);
     useUdhaarStore.setState({
-      pendingSyncCount: remaining.length,
-      syncError: lastError,
+      pendingSyncCount: inFlightOpsCount,
+      syncError: null,
     });
-    return { remaining: remaining.length, lastError };
+    return { remaining: 0, lastError: null };
   } finally {
     isFlushingQueue = false;
   }
@@ -648,7 +884,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       syncError: null,
       syncJustCompleted: false,
       lastSyncAt: null,
-      pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
+      pendingSyncCount: typeof window !== 'undefined' ? countSyncOperations(readOfflineQueue()) : 0,
       isModalOpen: false,
       autoSendMessage: true,
       autoSendDefaultV5: true,
@@ -673,15 +909,41 @@ export const useUdhaarStore = create<UdhaarState>()(
       setPartySortBy: (partySortBy) => set({ partySortBy }),
 
       syncNow: async () => {
+        clearRetryTimer(true);
+        if (activeHydrateController) {
+          activeHydrateController.abort();
+          activeHydrateController = null;
+        }
+        isHydrating = false;
+        isFlushingQueue = false;
+        lastHydrateSuccessAt = 0;
         await get().hydrateFromServer(true);
       },
 
       hydrateFromServer: async (force = false) => {
-        if (isHydrating) return;
+        if (isHydrating) {
+          if (!force && Date.now() - hydrateStartedAt < 20_000) return;
+          if (activeHydrateController) {
+            activeHydrateController.abort();
+            activeHydrateController = null;
+          }
+          isHydrating = false;
+          isFlushingQueue = false;
+        }
         if (!force && get().isHydrated && Date.now() - lastHydrateSuccessAt < 60_000) {
           return;
         }
-        const currentPending = readOfflineQueue().length;
+
+        const rawPreQueue = readOfflineQueue();
+        if (rawPreQueue.length > 0) {
+          const importedIds = detectImportedTxIds(get().transactions, get().auditLogs);
+          const compacted = normalizeAndCoalesceQueue(rawPreQueue, importedIds);
+          if (compacted.length !== rawPreQueue.length || importedIds.size > 0) {
+            writeOfflineQueue(compacted);
+          }
+        }
+
+        const currentPending = currentPendingCount();
         if (typeof navigator !== 'undefined' && !navigator.onLine) {
           set({
             syncStatus: 'offline',
@@ -692,14 +954,20 @@ export const useUdhaarStore = create<UdhaarState>()(
           return;
         }
 
+        const myEpoch = ++syncEpoch;
+        const controller = new AbortController();
+        activeHydrateController = controller;
         isHydrating = true;
+        hydrateStartedAt = Date.now();
         set({ syncStatus: 'syncing', syncError: null, pendingSyncCount: currentPending });
         try {
-          // Wait for any in-flight mutations (e.g. deleteParty / addTransaction) before pulling server state
           if (inFlightSyncPromises.size > 0) {
             await Promise.allSettled(Array.from(inFlightSyncPromises));
           }
-          const flushRes = await flushOfflineQueue();
+          if (myEpoch !== syncEpoch) return;
+
+          const flushRes = await flushOfflineQueue(controller.signal);
+          if (myEpoch !== syncEpoch) return;
           if (flushRes.remaining > 0) {
             set({
               isHydrated: true,
@@ -715,14 +983,14 @@ export const useUdhaarStore = create<UdhaarState>()(
             return;
           }
 
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 8000);
+          const fetchTimer = setTimeout(() => controller.abort(), 15000);
           let res: Response;
           try {
             res = await fetch('/api/sync?light=1', { signal: controller.signal, cache: 'no-store' });
           } finally {
-            clearTimeout(timer);
+            clearTimeout(fetchTimer);
           }
+          if (myEpoch !== syncEpoch) return;
           if (!res.ok) {
             let errMsg = `Sync failed (HTTP ${res.status})`;
             try {
@@ -735,26 +1003,26 @@ export const useUdhaarStore = create<UdhaarState>()(
               syncStatus:
                 typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
               syncError: errMsg,
-              pendingSyncCount: readOfflineQueue().length,
+              pendingSyncCount: currentPendingCount(),
               isHydrated: true,
             });
+            scheduleSyncRetry();
             return;
           }
           const data = await res.json();
+          if (myEpoch !== syncEpoch) return;
           if (!data.books?.length) {
             set({
               isHydrated: true,
               syncStatus:
                 typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
-              pendingSyncCount: readOfflineQueue().length,
+              pendingSyncCount: currentPendingCount(),
             });
             return;
           }
 
           const primaryBookId = String(data.books[0].id);
 
-          // Reconcile any local parties/transactions that were created offline on this device
-          // (including pre-existing pending items in localStorage) and are not yet on Supabase
           const serverPartyIds = new Set<string>(
             (data.parties ?? []).map((p: Record<string, unknown>) => String(p.id))
           );
@@ -765,11 +1033,10 @@ export const useUdhaarStore = create<UdhaarState>()(
           const purgedTxSet = new Set<string>(get().purgedTxIds);
 
           const localParties = get().parties;
-          const localTransactions = get().transactions;
+          const localTransactions = markImportedTransactions(get().transactions, get().auditLogs);
           const partyIdRemap = new Map<string, string>();
           let reconcileError: string | null = null;
 
-          // Normalize & upload any unsynced local parties (excluding purged ones)
           const remappedLocalParties: Party[] = localParties
             .filter((p) => !purgedPartySet.has(p.id))
             .map((p) => {
@@ -796,22 +1063,39 @@ export const useUdhaarStore = create<UdhaarState>()(
             (p) => !serverPartyIds.has(p.id) && !purgedPartySet.has(p.id)
           );
           if (missingParties.length > 0) {
-            const results = await Promise.all(
-              missingParties.map(async (p) => ({
-                p,
-                result: await sendSyncItem({
-                  type: 'ADD_PARTY',
-                  payload: { ...p, bookId: primaryBookId },
-                }),
-              }))
-            );
-            for (const { p, result } of results) {
-              if (!result.ok) {
-                reconcileError = result.error ?? 'Party sync failed';
-                enqueueSyncItem({ type: 'ADD_PARTY', payload: { ...p, bookId: primaryBookId } }, reconcileError);
-              } else {
-                uploadedParties.push({ ...p, bookId: primaryBookId });
+            for (let i = 0; i < missingParties.length; i += 200) {
+              const chunk = missingParties.slice(i, i + 200).map((p) => ({
+                ...p,
+                bookId: primaryBookId,
+              }));
+              const resBatch = await sendSyncItem(
+                {
+                  type: 'BATCH_SYNC',
+                  payload: { bookId: primaryBookId, parties: chunk, transactions: [] },
+                },
+                controller.signal
+              );
+              if (!resBatch.ok) {
+                reconcileError = resBatch.error ?? 'Party batch sync failed';
+                const remainingChunks: QueuedSyncItem[] = [];
+                for (let j = i; j < missingParties.length; j += 200) {
+                  remainingChunks.push({
+                    type: 'BATCH_SYNC',
+                    payload: {
+                      bookId: primaryBookId,
+                      parties: missingParties.slice(j, j + 200).map((p) => ({
+                        ...p,
+                        bookId: primaryBookId,
+                      })),
+                      transactions: [],
+                    },
+                  });
+                }
+                const existingQ = readOfflineQueue();
+                writeOfflineQueue(coalesceSyncQueue([...existingQ, ...remainingChunks], 200, 250));
+                break;
               }
+              uploadedParties.push(...chunk);
             }
           }
 
@@ -820,32 +1104,50 @@ export const useUdhaarStore = create<UdhaarState>()(
             (tx) => !serverTxIds.has(tx.id) && !purgedTxSet.has(tx.id) && !purgedPartySet.has(tx.partyId)
           );
           if (missingTxs.length > 0 && !reconcileError) {
-            const results = await Promise.all(
-              missingTxs.map(async (tx) => ({
-                tx,
-                result: await sendSyncItem({
-                  type: 'ADD_TRANSACTION',
-                  payload: { ...tx, bookId: primaryBookId },
-                }),
-              }))
-            );
-            for (const { tx, result } of results) {
-              if (!result.ok) {
-                reconcileError = result.error ?? 'Entry sync failed';
-                enqueueSyncItem({ type: 'ADD_TRANSACTION', payload: { ...tx, bookId: primaryBookId } }, reconcileError);
-              } else {
-                uploadedTxs.push({ ...tx, bookId: primaryBookId });
+            for (let i = 0; i < missingTxs.length; i += 250) {
+              const chunk = missingTxs.slice(i, i + 250).map((tx) => ({
+                ...tx,
+                bookId: primaryBookId,
+              }));
+              const resBatch = await sendSyncItem(
+                {
+                  type: 'BATCH_SYNC',
+                  payload: { bookId: primaryBookId, parties: [], transactions: chunk },
+                },
+                controller.signal
+              );
+              if (!resBatch.ok) {
+                reconcileError = resBatch.error ?? 'Entry batch sync failed';
+                const remainingChunks: QueuedSyncItem[] = [];
+                for (let j = i; j < missingTxs.length; j += 250) {
+                  remainingChunks.push({
+                    type: 'BATCH_SYNC',
+                    payload: {
+                      bookId: primaryBookId,
+                      parties: [],
+                      transactions: missingTxs.slice(j, j + 250).map((tx) => ({
+                        ...tx,
+                        bookId: primaryBookId,
+                      })),
+                    },
+                  });
+                }
+                const existingQ = readOfflineQueue();
+                writeOfflineQueue(coalesceSyncQueue([...existingQ, ...remainingChunks], 200, 250));
+                break;
               }
+              uploadedTxs.push(...chunk);
             }
           }
 
           if (reconcileError) {
             set({
               isHydrated: true,
-              syncStatus: 'error',
+              syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
               syncError: reconcileError,
-              pendingSyncCount: readOfflineQueue().length,
+              pendingSyncCount: currentPendingCount(),
             });
+            scheduleSyncRetry();
             return;
           }
 
@@ -967,6 +1269,7 @@ export const useUdhaarStore = create<UdhaarState>()(
                 voiceNoteUrl: prev?.voiceNoteUrl,
                 paymentMode: mode ?? prev?.paymentMode,
                 isOpeningBalance: Boolean(t.is_opening_balance),
+                isImported: Boolean(rawSnap._isImported),
                 isVoid: Boolean(t.is_void),
                 voidReason,
                 archivedFromUi: voidReason === 'ARCHIVED_FROM_UI' || isArchivedVoid,
@@ -999,15 +1302,17 @@ export const useUdhaarStore = create<UdhaarState>()(
                   ...uploadedParties.filter((up) => !parties.some((sp) => sp.id === up.id)),
                 ]
               : parties;
-          const finalTransactions =
+          const rawFinalTransactions =
             uploadedTxs.length > 0
               ? [
                   ...uploadedTxs.filter((ut) => !transactions.some((st) => st.id === ut.id)),
                   ...transactions,
                 ]
               : transactions;
+          const finalTransactions = markImportedTransactions(rawFinalTransactions, get().auditLogs);
 
           lastHydrateSuccessAt = Date.now();
+          clearRetryTimer(true);
           set({
             books,
             activeBookId: nextActiveBookId,
@@ -1025,7 +1330,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             syncStatus: 'connected',
             syncError: null,
             syncJustCompleted: true,
-            pendingSyncCount: readOfflineQueue().length,
+            pendingSyncCount: currentPendingCount(),
             lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
           });
           setTimeout(() => {
@@ -1046,24 +1351,35 @@ export const useUdhaarStore = create<UdhaarState>()(
                 details: String(l.reason ?? ''),
                 createdAt: String(l.created_at),
               }));
-              useUdhaarStore.setState({ auditLogs: logs });
+              useUdhaarStore.setState((s) => ({
+                auditLogs: logs.slice(0, MAX_LOCAL_AUDIT_LOGS),
+                transactions: markImportedTransactions(s.transactions, logs),
+              }));
             })
             .catch(() => {});
         } catch (err) {
+          if (myEpoch !== syncEpoch) return;
+          const offline = typeof navigator !== 'undefined' && !navigator.onLine;
           set({
             isHydrated: true,
-            pendingSyncCount: readOfflineQueue().length,
-            syncStatus:
-              typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
-            syncError:
-              typeof navigator !== 'undefined' && !navigator.onLine
-                ? null
-                : err instanceof Error
-                ? err.message
-                : 'Sync error',
+            pendingSyncCount: currentPendingCount(),
+            syncStatus: offline ? 'offline' : 'error',
+            syncError: offline
+              ? null
+              : err instanceof Error && err.name === 'AbortError'
+              ? 'Sync timeout — Sync Now dabayein ya retry wait karein'
+              : err instanceof Error
+              ? err.message
+              : 'Sync error',
           });
+          if (!offline) {
+            scheduleSyncRetry();
+          }
         } finally {
-          isHydrating = false;
+          if (activeHydrateController === controller) {
+            activeHydrateController = null;
+            isHydrating = false;
+          }
         }
       },
 
@@ -1329,21 +1645,13 @@ export const useUdhaarStore = create<UdhaarState>()(
         const newTransactions: Transaction[] = plan.entriesToImport.map((entry, idx) => {
           const targetPartyId =
             entry.existingPartyId ?? newPartyIdByKey.get(entry.normalizedCustomerKey)!;
-          const targetParty = partyById.get(targetPartyId);
-          const effectivePolicy = resolvePartyPolicy(
-            book.defaultPolicy,
-            targetParty?.interestOverride
-          );
-          const resolvedDueDate = computeInterestFreeTill(entry.date, entry.date, {
-            graceValue: effectivePolicy.graceValue,
-            graceUnit: effectivePolicy.graceUnit,
-            graceFrom: 'entry_date',
-          });
-          const interestFreeTill = computeInterestFreeTill(
-            entry.date,
-            resolvedDueDate,
-            effectivePolicy
-          );
+          // Imported historical entries NEVER accrue interest
+          const zeroInterestPolicy: InterestPolicySnapshot = {
+            ...book.defaultPolicy,
+            interestEnabled: false,
+            ratePercent: 0,
+            _isImported: true,
+          };
 
           return {
             id: makeUuid(),
@@ -1352,11 +1660,12 @@ export const useUdhaarStore = create<UdhaarState>()(
             direction: entry.direction,
             amountPaise: entry.amountPaise,
             entryDate: entry.date,
-            dueDate: resolvedDueDate,
-            interestFreeTill,
-            policySnapshot: effectivePolicy,
+            dueDate: entry.date,
+            interestFreeTill: entry.date,
+            policySnapshot: zeroInterestPolicy,
             note: entry.note || undefined,
             isOpeningBalance: false,
+            isImported: true,
             isVoid: false,
             createdBy: `User (${state.currentRole})`,
             createdAt: new Date(nowMs + plan.newPartyNames.length + idx).toISOString(),
@@ -1394,19 +1703,27 @@ export const useUdhaarStore = create<UdhaarState>()(
           importedCsvHashes: s.importedCsvHashes.includes(plan.csvHash)
             ? s.importedCsvHashes
             : [...s.importedCsvHashes, plan.csvHash],
-          auditLogs: [audit, ...s.auditLogs],
+          auditLogs: [audit, ...s.auditLogs].slice(0, MAX_LOCAL_AUDIT_LOGS),
         }));
 
-        syncToServer(
-          'IMPORT_OLD_ENTRIES',
-          {
-            bookId,
-            newParties,
-            removedOpeningTxIds: removedOpeningIds,
-            newTransactions,
-          },
-          audit
+        // Chunked batch push straight to server (no thousands of single queue items)
+        const batchChunks = coalesceSyncQueue(
+          [
+            {
+              type: 'IMPORT_OLD_ENTRIES',
+              payload: {
+                bookId,
+                newParties,
+                removedOpeningTxIds: removedOpeningIds,
+                newTransactions,
+              },
+              audit,
+            },
+          ],
+          200,
+          250
         );
+        void flushBatchChunksDirect(batchChunks);
 
         return {
           ok: true,
@@ -1416,6 +1733,135 @@ export const useUdhaarStore = create<UdhaarState>()(
           removedOpeningCount: removedOpeningIds.length,
           skippedDuplicates: plan.duplicateEntryCount,
         };
+      },
+
+      restoreFromBackup: async (backup) => {
+        const state = get();
+        const bookId = state.activeBookId;
+        clearRetryTimer(true);
+        if (activeHydrateController) {
+          activeHydrateController.abort();
+          activeHydrateController = null;
+        }
+        isHydrating = false;
+        isFlushingQueue = false;
+        writeOfflineQueue([]);
+
+        const partyIdMap = new Map<string, string>();
+        const txIdMap = new Map<string, string>();
+
+        const normalizedParties: Party[] = (backup.parties ?? []).map((p) => {
+          const oldId = String(p.id || '');
+          const nextId = isUuid(oldId) ? oldId : makeUuid();
+          if (oldId) partyIdMap.set(oldId, nextId);
+          return {
+            ...p,
+            id: nextId,
+            bookId,
+            publicToken: nextId,
+            promiseDate:
+              p.promiseDate && isValidPromiseDate(p.promiseDate) ? p.promiseDate : undefined,
+          };
+        });
+
+        const validPartyIds = new Set(normalizedParties.map((p) => p.id));
+        const normalizedTxsRaw: Transaction[] = (backup.transactions ?? [])
+          .map((t) => {
+            const oldId = String(t.id || '');
+            const nextId = isUuid(oldId) ? oldId : makeUuid();
+            if (oldId) txIdMap.set(oldId, nextId);
+            const mappedPartyId = partyIdMap.get(String(t.partyId)) ?? String(t.partyId);
+            return {
+              ...t,
+              id: nextId,
+              bookId,
+              partyId: mappedPartyId,
+            };
+          })
+          .filter((t) => validPartyIds.has(t.partyId));
+        const normalizedTxs = markImportedTransactions(normalizedTxsRaw, state.auditLogs);
+
+        const normalizedAdjs: Adjustment[] = (backup.adjustments ?? [])
+          .map((a) => ({
+            ...a,
+            id: isUuid(a.id) ? a.id : makeUuid(),
+            bookId,
+            partyId: partyIdMap.get(String(a.partyId)) ?? String(a.partyId),
+            transactionId: txIdMap.get(String(a.transactionId)) ?? String(a.transactionId ?? ''),
+          }))
+          .filter((a) => validPartyIds.has(a.partyId));
+
+        const matchedBook =
+          Array.isArray(backup.books) && backup.books.length > 0
+            ? backup.books.find((b) => b.id === bookId) ?? backup.books[0]
+            : undefined;
+
+        const nowIso = new Date().toISOString();
+        const audit: AuditLog = {
+          id: `log-${Date.now()}`,
+          bookId,
+          actorName: `User (${state.currentRole})`,
+          action: 'BACKUP_RESTORED',
+          entityType: 'book',
+          entityId: bookId,
+          details: `Restored backup (${normalizedParties.length} parties, ${normalizedTxs.length} entries) and overwrote server`,
+          createdAt: nowIso,
+        };
+
+        lastHydrateSuccessAt = Date.now();
+        set((s) => ({
+          parties: normalizedParties,
+          transactions: normalizedTxs,
+          adjustments: normalizedAdjs,
+          ...(matchedBook
+            ? {
+                books: s.books.map((b) =>
+                  b.id === bookId
+                    ? {
+                        ...b,
+                        defaultPolicy: matchedBook.defaultPolicy ?? b.defaultPolicy,
+                        upiId: resolveUpiId(matchedBook.upiId ?? b.upiId),
+                      }
+                    : b
+                ),
+              }
+            : {}),
+          purgedPartyIds: [],
+          purgedTxIds: [],
+          importedCsvHashes: [],
+          auditLogs: [audit, ...s.auditLogs].slice(0, MAX_LOCAL_AUDIT_LOGS),
+          syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing',
+          syncError: null,
+          pendingSyncCount: 1,
+        }));
+
+        const item: QueuedSyncItem = {
+          type: 'RESTORE_BACKUP',
+          payload: {
+            bookId,
+            book: matchedBook,
+            parties: normalizedParties,
+            transactions: normalizedTxs,
+            adjustments: normalizedAdjs,
+          },
+          audit,
+        };
+
+        const res = await sendSyncItem(item);
+        if (!res.ok) {
+          enqueueSyncItem(item, res.error);
+          return { ok: false, error: res.error };
+        }
+
+        lastHydrateSuccessAt = Date.now();
+        set({
+          syncStatus: 'connected',
+          syncError: null,
+          syncJustCompleted: true,
+          pendingSyncCount: 0,
+          lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+        });
+        return { ok: true };
       },
 
       editParty: (partyId, updates) =>
@@ -1959,7 +2405,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         adjustments: state.adjustments,
         cashbookEntries: state.cashbookEntries,
         expenseCategories: state.expenseCategories,
-        auditLogs: state.auditLogs,
+        auditLogs: state.auditLogs.slice(0, MAX_LOCAL_AUDIT_LOGS),
         purgedPartyIds: state.purgedPartyIds,
         purgedTxIds: state.purgedTxIds,
         importedCsvHashes: state.importedCsvHashes,
@@ -1990,11 +2436,28 @@ export const useUdhaarStore = create<UdhaarState>()(
                 p.promiseDate && isValidPromiseDate(p.promiseDate) ? p.promiseDate : undefined,
             }))
           : currentState.parties;
+        const persistedAuditLogs = Array.isArray(persisted.auditLogs)
+          ? persisted.auditLogs.slice(0, MAX_LOCAL_AUDIT_LOGS)
+          : currentState.auditLogs;
+        const persistedTxs = Array.isArray(persisted.transactions)
+          ? markImportedTransactions(persisted.transactions, persistedAuditLogs)
+          : currentState.transactions;
+        const initialQueueCount =
+          typeof window !== 'undefined'
+            ? countSyncOperations(
+                normalizeAndCoalesceQueue(
+                  readOfflineQueue(),
+                  detectImportedTxIds(persistedTxs, persistedAuditLogs)
+                )
+              )
+            : 0;
         return {
           ...currentState,
           ...persisted,
           books: mergedBooks,
           parties: sanitizedParties,
+          transactions: persistedTxs,
+          auditLogs: persistedAuditLogs,
           activeBookId: mergedActiveBookId,
           autoSendMessage: persisted.autoSendDefaultV5
             ? Boolean(persisted.autoSendMessage)
@@ -2005,7 +2468,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               : 'whatsapp'
             : 'whatsapp',
           autoSendDefaultV5: true,
-          pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
+          pendingSyncCount: initialQueueCount,
         };
       },
     }

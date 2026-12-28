@@ -16,6 +16,8 @@ export interface InterestPolicySnapshot {
   capValue: number; // percent (e.g., 20) or paise (for fixed_amount)
   minInterestPaise: number; // optional minimum interest in paise
   allocationRule: AllocationRule;
+  _isImported?: boolean;
+  _paymentMode?: 'cash' | 'upi' | 'bank';
 }
 
 export interface CreditEntry {

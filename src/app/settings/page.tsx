@@ -23,8 +23,11 @@ function SettingsForm({ book }: { book: Book }) {
     bulkImportParties,
     importOldEntriesFromCsv,
     importedCsvHashes,
+    restoreFromBackup,
     purgeParty,
   } = useUdhaarStore();
+  const [restoreStatus, setRestoreStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [isRestoring, setIsRestoring] = useState(false);
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [oldCsvFile, setOldCsvFile] = useState<{
     fileName: string;
@@ -626,35 +629,68 @@ function SettingsForm({ book }: { book: Book }) {
           </button>
           <label className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold cursor-pointer">
             <Upload className="h-3.5 w-3.5" />
-            Restore Backup
+            {isRestoring ? 'Restore ho raha hai...' : 'Restore Backup'}
             <input
               type="file"
               accept="application/json"
+              disabled={isRestoring}
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (!file) return;
                 const reader = new FileReader();
-                reader.onload = () => {
+                reader.onload = async () => {
                   try {
                     const parsed = JSON.parse(reader.result as string);
-                    if (parsed.parties && parsed.transactions) {
-                      useUdhaarStore.setState({
-                        parties: parsed.parties,
-                        transactions: parsed.transactions,
-                        adjustments: parsed.adjustments ?? [],
+                    if (!Array.isArray(parsed.parties) || !Array.isArray(parsed.transactions)) {
+                      setRestoreStatus({ ok: false, message: 'Invalid backup file format.' });
+                      return;
+                    }
+                    setIsRestoring(true);
+                    setRestoreStatus({
+                      ok: true,
+                      message: 'Backup restore aur server overwrite ho raha hai...',
+                    });
+                    const res = await restoreFromBackup({
+                      books: Array.isArray(parsed.books) ? parsed.books : undefined,
+                      parties: parsed.parties,
+                      transactions: parsed.transactions,
+                      adjustments: Array.isArray(parsed.adjustments) ? parsed.adjustments : [],
+                    });
+                    setIsRestoring(false);
+                    if (res.ok) {
+                      setRestoreStatus({
+                        ok: true,
+                        message: `Backup aur Server dono restore ho gaye! (${parsed.parties.length} parties, ${parsed.transactions.length} entries — purana server data overwrite ho gaya ✓)`,
                       });
-                      alert('Backup restore ho gaya!');
+                    } else {
+                      setRestoreStatus({
+                        ok: false,
+                        message: `Local restore ho gaya, server overwrite retry mein hai: ${res.error || 'Offline/Error'}`,
+                      });
                     }
                   } catch {
-                    alert('Invalid backup file');
+                    setIsRestoring(false);
+                    setRestoreStatus({ ok: false, message: 'Invalid backup JSON file.' });
                   }
                 };
                 reader.readAsText(file);
+                e.target.value = '';
               }}
             />
           </label>
         </div>
+        {restoreStatus && (
+          <div
+            className={`p-2.5 rounded-xl text-xs font-semibold ${
+              restoreStatus.ok
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border border-rose-200 text-rose-700'
+            }`}
+          >
+            {restoreStatus.message}
+          </div>
+        )}
         <button
           type="button"
           onClick={() => {

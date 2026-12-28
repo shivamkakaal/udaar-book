@@ -171,15 +171,27 @@ export function DashboardClient() {
     });
   }, [bookParties, activeBook.id, activeBook.defaultPolicy, transactions, adjustments]);
 
+  const topPrefetchKey = useMemo(
+    () =>
+      bookParties
+        .filter((p) => !p.isArchived && !p.isDeleted)
+        .slice(0, 5)
+        .map((p) => p.id)
+        .join(','),
+    [bookParties]
+  );
+
   useEffect(() => {
-    const topIds = bookParties
-      .filter((p) => !p.isArchived && !p.isDeleted)
-      .slice(0, 8)
-      .map((p) => p.id);
-    for (const pid of topIds) {
-      router.prefetch(`/party/${pid}`);
+    if (!topPrefetchKey) return;
+    for (const pid of topPrefetchKey.split(',')) {
+      if (pid) router.prefetch(`/party/${pid}`);
     }
-  }, [bookParties, router]);
+  }, [topPrefetchKey, router]);
+
+  const filterKey = `${activeBook.id}:${tab}:${search}:${partySortBy}`;
+  const [visibleLimitState, setVisibleLimitState] = useState({ key: '', count: 40 });
+  const visibleLimit = visibleLimitState.key === filterKey ? visibleLimitState.count : 40;
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const totals = useMemo(() => {
     let milega = 0;
@@ -223,6 +235,24 @@ export function DashboardClient() {
       return b.latestActivity.localeCompare(a.latestActivity);
     });
   }, [partySummaries, tab, search, partySortBy]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || filtered.length <= visibleLimit) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisibleLimitState((prev) => ({
+            key: filterKey,
+            count: (prev.key === filterKey ? prev.count : 40) + 40,
+          }));
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [filtered.length, visibleLimit, filterKey]);
 
   const duplicateNameParty = useMemo(() => {
     const normalized = newName.trim().toLowerCase();
@@ -369,9 +399,8 @@ export function DashboardClient() {
                 <button
                   type="button"
                   onClick={() => syncNow()}
-                  disabled={syncStatus === 'syncing'}
                   title="Sync Now"
-                  className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 disabled:opacity-50"
+                  className="p-1.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
                 </button>
@@ -408,7 +437,7 @@ export function DashboardClient() {
                 <option value="__add_new__">+ Add New Book</option>
               </select>
 
-              {pendingSyncCount > 0 && syncStatus !== 'syncing' && (
+              {(pendingSyncCount > 0 || syncStatus === 'error' || syncStatus === 'syncing') && (
                 <button
                   type="button"
                   onClick={() => syncNow()}
@@ -543,7 +572,7 @@ export function DashboardClient() {
             Koi party nahi mili. Neeche Add Customer dabayein!
           </div>
         ) : (
-          filtered.map(({ party, balance, trust, latestActivity }) => {
+          filtered.slice(0, visibleLimit).map(({ party, balance, trust, latestActivity }) => {
             const signalDot =
               party.type === 'supplier'
                 ? 'bg-slate-400'
@@ -621,6 +650,22 @@ export function DashboardClient() {
               </Link>
             );
           })
+        )}
+        {filtered.length > visibleLimit && (
+          <div ref={loadMoreRef} className="pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                setVisibleLimitState({
+                  key: filterKey,
+                  count: visibleLimit + 40,
+                })
+              }
+              className="w-full py-2.5 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700"
+            >
+              Aur Parties Dikhayein (+{Math.min(40, filtered.length - visibleLimit)} • Baaki {filtered.length - visibleLimit})
+            </button>
+          </div>
         )}
         <div className="h-36 shrink-0" aria-hidden="true" />
       </div>

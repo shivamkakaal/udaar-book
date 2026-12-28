@@ -152,6 +152,8 @@ function PartyLedgerContent() {
   const [deletePartyConfirm, setDeletePartyConfirm] = useState(false);
 
   const [lastReceipt, setLastReceipt] = useState<{ url: string; channel: 'whatsapp' | 'sms' } | null>(null);
+  const [visibleTxState, setVisibleTxState] = useState({ partyId: '', count: 50 });
+  const visibleTxCount = visibleTxState.partyId === id ? visibleTxState.count : 50;
 
   const isAnyModalOpen = Boolean(
     entryModal ||
@@ -975,7 +977,7 @@ function PartyLedgerContent() {
             </button>
           </div>
         </div>
-        {partyTxs.map((tx) => (
+        {partyTxs.slice(0, visibleTxCount).map((tx) => (
           <div
             key={tx.id}
             className={`bg-white p-3.5 rounded-xl border ${
@@ -1047,10 +1049,16 @@ function PartyLedgerContent() {
                   return (
                     <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
                       <p>
-                        Grace till: {formatDateIN(effGraceTill)} •{' '}
-                        {effTxPolicy.interestEnabled
-                          ? `${effTxPolicy.ratePercent}%/${effTxPolicy.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
-                          : '0%'}
+                        {tx.isImported || effTxPolicy._isImported ? (
+                          <span className="text-slate-500 font-medium">Imported • 0% byaaj</span>
+                        ) : (
+                          <>
+                            Grace till: {formatDateIN(effGraceTill)} •{' '}
+                            {effTxPolicy.interestEnabled
+                              ? `${effTxPolicy.ratePercent}%/${effTxPolicy.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
+                              : '0%'}
+                          </>
+                        )}
                       </p>
                       {st && (
                         <p className="font-medium text-slate-700">
@@ -1138,6 +1146,20 @@ function PartyLedgerContent() {
             </div>
           </div>
         ))}
+        {partyTxs.length > visibleTxCount && (
+          <button
+            type="button"
+            onClick={() =>
+              setVisibleTxState({
+                partyId: id,
+                count: visibleTxCount + 50,
+              })
+            }
+            className="w-full py-2.5 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700"
+          >
+            Aur Entries Dikhayein (+{Math.min(50, partyTxs.length - visibleTxCount)} • Baaki {partyTxs.length - visibleTxCount})
+          </button>
+        )}
       </div>
 
       {/* Party Message / Reminder Audit Log */}
