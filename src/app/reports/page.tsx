@@ -106,12 +106,14 @@ function ReportsContent() {
     let bank = 0;
     for (const tx of filteredTransactions) {
       if (tx.isVoid || tx.direction !== 'got') continue;
+      const party = partyMap.get(tx.partyId);
+      if (party?.type !== 'customer') continue;
       if (tx.paymentMode === 'upi') upi += tx.amountPaise;
       else if (tx.paymentMode === 'bank') bank += tx.amountPaise;
       else cash += tx.amountPaise;
     }
     return { total: cash + upi + bank, cash, upi, bank };
-  }, [filteredTransactions]);
+  }, [filteredTransactions, partyMap]);
 
   const cashbookTotals = useMemo(() => {
     let totalIn = 0;
@@ -256,7 +258,7 @@ function ReportsContent() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-slate-50 pb-44">
       <header className="bg-teal-700 text-white px-4 py-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>

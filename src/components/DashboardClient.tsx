@@ -58,7 +58,7 @@ export function DashboardClient() {
       });
     }
     hydrateFromServer();
-    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 5000);
+    const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 8500);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
       hydrateFromServer(true);
@@ -110,8 +110,11 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Wait up to 5s (just past the 4.5s sync timeout) for initial online server sync so stale data never flashes before fresh totals arrive
-  const showInitialLoading = !isHydrated && syncStatus !== 'offline' && !syncWaitExpired;
+  // Wait up to 8.5s (just past the 8s sync timeout) for initial online server sync so stale/₹0 data never flashes before fresh totals arrive
+  const showInitialLoading =
+    (!isHydrated || (parties.length === 0 && syncStatus === 'syncing')) &&
+    syncStatus !== 'offline' &&
+    !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
     return bookParties.map((p) => {
@@ -197,9 +200,15 @@ export function DashboardClient() {
         newType === 'customer' && newInterestEnabled
           ? {
               interestEnabled: true,
-              graceValue: Math.max(0, Number(newGraceDays) || 0),
+              graceValue:
+                newGraceDays.trim() === ''
+                  ? activeBook.defaultPolicy.graceValue
+                  : Math.max(0, Number(newGraceDays) || 0),
               graceUnit: 'days',
-              ratePercent: Math.max(0, Number(newRatePercent) || 0),
+              ratePercent:
+                newRatePercent.trim() === ''
+                  ? activeBook.defaultPolicy.ratePercent
+                  : Math.max(0, Number(newRatePercent) || 0),
               ratePeriod: 'monthly',
             }
           : { interestEnabled: false },
@@ -362,7 +371,7 @@ export function DashboardClient() {
               <div className="h-8 w-24 rounded-lg bg-rose-200/60 animate-pulse" />
             ) : (
               <div className="text-2xl font-extrabold text-rose-700 tracking-tight">
-                {formatRupees(totals.milega)}
+                {parties.length === 0 && syncStatus === 'error' ? '--' : formatRupees(totals.milega)}
               </div>
             )}
             <div className="text-[11px] text-rose-700/85 mt-0.5 font-semibold">
@@ -381,7 +390,7 @@ export function DashboardClient() {
               <div className="h-8 w-24 rounded-lg bg-emerald-200/60 animate-pulse" />
             ) : (
               <div className="text-2xl font-extrabold text-emerald-700 tracking-tight">
-                {formatRupees(totals.denaHai)}
+                {parties.length === 0 && syncStatus === 'error' ? '--' : formatRupees(totals.denaHai)}
               </div>
             )}
             <div className="text-[11px] text-emerald-800/85 mt-0.5 font-semibold">
@@ -450,7 +459,7 @@ export function DashboardClient() {
       </div>
 
       {/* Simple Khatabook-Style Party List: Naam, Last Date, Amount, Hara/Peela/Laal Nishan */}
-      <div className="flex-1 px-4 space-y-2 pb-44">
+      <div className="flex-1 px-4 space-y-2 pb-56">
         {showInitialLoading ? (
           <div className="text-center py-10 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
             Data load ho raha hai...

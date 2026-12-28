@@ -60,7 +60,7 @@ function MoreContent() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-28">
+    <div className="min-h-screen bg-slate-50 pb-44">
       <header className="bg-slate-900 text-white px-4 py-4">
         <h1 className="text-base font-bold">More Options</h1>
         <p className="text-xs text-slate-300 mt-0.5">{activeBook?.name}</p>

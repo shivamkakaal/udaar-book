@@ -48,7 +48,7 @@ function AuditContent() {
   const recycleCount = deletedParties.length + deletedTxs.length;
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-slate-50 pb-44">
       <header className="bg-teal-700 text-white px-4 py-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -163,6 +163,11 @@ function AuditContent() {
                 </h2>
                 {deletedTxs.map((tx) => {
                   const party = partyMap.get(tx.partyId);
+                  const cleanReason = tx.voidReason?.startsWith('ARCHIVED_VOID::')
+                    ? tx.voidReason.slice('ARCHIVED_VOID::'.length).trim()
+                    : tx.voidReason && tx.voidReason !== 'ARCHIVED_FROM_UI'
+                    ? tx.voidReason
+                    : '';
                   return (
                     <div
                       key={tx.id}
@@ -170,13 +175,16 @@ function AuditContent() {
                     >
                       <div>
                         <div className="text-xs font-bold text-slate-900">
-                          {party?.name ?? 'Unknown'} • {formatRupees(tx.amountPaise)}
+                          {party?.name ?? 'Unknown'} • {formatRupees(tx.amountPaise)}{' '}
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            ({tx.archivedFromUi ? 'Deleted' : 'Voided'})
+                          </span>
                         </div>
                         <div className="text-[11px] text-slate-500">
                           {tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'} • {formatDateIN(tx.entryDate)}
                         </div>
-                        {tx.voidReason && tx.voidReason !== 'ARCHIVED_FROM_UI' && (
-                          <div className="text-[10px] text-rose-600">Reason: {tx.voidReason}</div>
+                        {cleanReason && (
+                          <div className="text-[10px] text-rose-600">Reason: {cleanReason}</div>
                         )}
                       </div>
                       <div className="flex items-center gap-1.5">

@@ -11,7 +11,14 @@ import {
   PaymentEvent,
   WaiverEvent,
 } from '@/lib/interest/types';
-import { todayIST, MessageLanguage, MessageChannel, DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
+import {
+  todayIST,
+  isValidPromiseDate,
+  MessageLanguage,
+  MessageChannel,
+  DEFAULT_UPI_ID,
+  resolveUpiId,
+} from '@/lib/format';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
 export type PartySortBy = 'recent' | 'highest' | 'least' | 'name' | 'oldest';
@@ -580,10 +587,10 @@ export const useUdhaarStore = create<UdhaarState>()(
           }
 
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 4500);
+          const timer = setTimeout(() => controller.abort(), 8000);
           let res: Response;
           try {
-            res = await fetch('/api/sync?light=1', { signal: controller.signal });
+            res = await fetch('/api/sync?light=1', { signal: controller.signal, cache: 'no-store' });
           } finally {
             clearTimeout(timer);
           }
@@ -810,6 +817,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               const rawSnap = (t.policy_snapshot as Record<string, unknown>) ?? {};
               const mode = rawSnap._paymentMode as Transaction['paymentMode'] | undefined;
               const voidReason = t.void_reason ? String(t.void_reason) : undefined;
+              const isArchivedVoid = Boolean(voidReason?.startsWith('ARCHIVED_VOID::'));
               return {
                 id: String(t.id),
                 bookId: String(t.book_id),
@@ -827,7 +835,7 @@ export const useUdhaarStore = create<UdhaarState>()(
                 isOpeningBalance: Boolean(t.is_opening_balance),
                 isVoid: Boolean(t.is_void),
                 voidReason,
-                archivedFromUi: voidReason === 'ARCHIVED_FROM_UI',
+                archivedFromUi: voidReason === 'ARCHIVED_FROM_UI' || isArchivedVoid,
                 createdBy: 'Owner',
                 createdAt: String(t.created_at),
               };
@@ -1031,6 +1039,8 @@ export const useUdhaarStore = create<UdhaarState>()(
         set((s) => {
           const party = s.parties.find((p) => p.id === partyId);
           if (!party) return s;
+          const clean = promiseDate.trim();
+          if (clean !== '' && !isValidPromiseDate(clean)) return s;
           const audit = {
             id: `log-${Date.now()}`,
             bookId: party.bookId,
@@ -1038,13 +1048,13 @@ export const useUdhaarStore = create<UdhaarState>()(
             action: 'PROMISE_DATE_SET',
             entityType: 'party',
             entityId: partyId,
-            details: `${party.name} promised payment on ${promiseDate || 'cleared'}`,
+            details: `${party.name} promised payment on ${clean || 'cleared'}`,
             createdAt: new Date().toISOString(),
           };
-          syncToServer('SET_PROMISE_DATE', { partyId, bookId: party.bookId, promiseDate }, audit);
+          syncToServer('SET_PROMISE_DATE', { partyId, bookId: party.bookId, promiseDate: clean }, audit);
           return {
             parties: s.parties.map((p) =>
-              p.id === partyId ? { ...p, promiseDate: promiseDate || undefined } : p
+              p.id === partyId ? { ...p, promiseDate: clean || undefined } : p
             ),
             auditLogs: [audit, ...s.auditLogs],
           };
@@ -1157,9 +1167,15 @@ export const useUdhaarStore = create<UdhaarState>()(
             createdAt: new Date().toISOString(),
           };
           syncToServer('DELETE_PARTY', { partyId, bookId: party.bookId }, audit);
+          const partyTxIds = new Set(
+            s.transactions.filter((t) => t.partyId === partyId).map((t) => t.id)
+          );
           return {
             parties: s.parties.map((p) =>
               p.id === partyId ? { ...p, isArchived: false, isDeleted: true } : p
+            ),
+            cashbookEntries: s.cashbookEntries.filter(
+              (c) => !c.linkedTxId || !partyTxIds.has(c.linkedTxId)
             ),
             auditLogs: [audit, ...s.auditLogs],
           };
@@ -1324,7 +1340,10 @@ export const useUdhaarStore = create<UdhaarState>()(
         };
 
         const autoCashbookEntry: CashbookEntry | null =
-          direction === 'got' && paymentMode === 'cash' && !isOpeningBalance
+          party?.type === 'customer' &&
+          direction === 'got' &&
+          paymentMode === 'cash' &&
+          !isOpeningBalance
             ? {
                 id: makeUuid(),
                 bookId,
@@ -1379,6 +1398,36 @@ export const useUdhaarStore = create<UdhaarState>()(
           const tx = s.transactions.find((t) => t.id === txId);
           if (!tx) return s;
           const party = s.parties.find((p) => p.id === tx.partyId);
+          const wasDeletedFromUi = Boolean(tx.archivedFromUi);
+          if (wasDeletedFromUi) {
+            const decodedReason = tx.voidReason?.startsWith('ARCHIVED_VOID::')
+              ? tx.voidReason.slice('ARCHIVED_VOID::'.length).trim() || undefined
+              : undefined;
+            const audit = {
+              id: `log-${Date.now()}`,
+              bookId: tx.bookId,
+              actorName: `User (${s.currentRole})`,
+              action: 'ENTRY_RESTORED',
+              entityType: 'transaction',
+              entityId: txId,
+              details: `Restored voided entry ₹${(tx.amountPaise / 100).toFixed(2)} (remains void)`,
+              createdAt: new Date().toISOString(),
+            };
+            syncToServer(
+              'RESTORE_TRANSACTION',
+              { txId, bookId: tx.bookId, isVoid: true, voidReason: decodedReason ?? null },
+              audit
+            );
+            return {
+              transactions: s.transactions.map((t) =>
+                t.id === txId
+                  ? { ...t, isVoid: true, voidReason: decodedReason, archivedFromUi: false }
+                  : t
+              ),
+              auditLogs: [audit, ...s.auditLogs],
+            };
+          }
+
           const audit = {
             id: `log-${Date.now()}`,
             bookId: tx.bookId,
@@ -1389,8 +1438,13 @@ export const useUdhaarStore = create<UdhaarState>()(
             details: `Restored entry ₹${(tx.amountPaise / 100).toFixed(2)}`,
             createdAt: new Date().toISOString(),
           };
-          syncToServer('RESTORE_TRANSACTION', { txId, bookId: tx.bookId }, audit);
+          syncToServer(
+            'RESTORE_TRANSACTION',
+            { txId, bookId: tx.bookId, isVoid: false, voidReason: null },
+            audit
+          );
           const shouldRestoreCashbook =
+            party?.type === 'customer' &&
             tx.direction === 'got' &&
             tx.paymentMode === 'cash' &&
             !tx.isOpeningBalance &&
@@ -1421,6 +1475,12 @@ export const useUdhaarStore = create<UdhaarState>()(
         set((s) => {
           const tx = s.transactions.find((t) => t.id === txId);
           if (!tx) return s;
+          const originalReason = tx.voidReason?.startsWith('ARCHIVED_VOID::')
+            ? tx.voidReason.slice('ARCHIVED_VOID::'.length)
+            : tx.voidReason && tx.voidReason !== 'ARCHIVED_FROM_UI'
+            ? tx.voidReason
+            : '';
+          const encodedReason = `ARCHIVED_VOID::${originalReason}`;
           const audit = {
             id: `log-${Date.now()}`,
             bookId: tx.bookId,
@@ -1431,10 +1491,14 @@ export const useUdhaarStore = create<UdhaarState>()(
             details: `Moved entry ₹${(tx.amountPaise / 100).toFixed(2)} to Recycle Bin`,
             createdAt: new Date().toISOString(),
           };
-          syncToServer('PERMANENT_DELETE_TRANSACTION', { txId, bookId: tx.bookId }, audit);
+          syncToServer(
+            'PERMANENT_DELETE_TRANSACTION',
+            { txId, bookId: tx.bookId, voidReason: encodedReason },
+            audit
+          );
           return {
             transactions: s.transactions.map((t) =>
-              t.id === txId ? { ...t, isVoid: true, archivedFromUi: true, voidReason: 'ARCHIVED_FROM_UI' } : t
+              t.id === txId ? { ...t, isVoid: true, archivedFromUi: true, voidReason: encodedReason } : t
             ),
             cashbookEntries: s.cashbookEntries.filter((c) => c.linkedTxId !== txId),
             auditLogs: [audit, ...s.auditLogs],
@@ -1540,9 +1604,25 @@ export const useUdhaarStore = create<UdhaarState>()(
         })),
 
       deleteCashbookEntry: (id) =>
-        set((s) => ({
-          cashbookEntries: s.cashbookEntries.filter((c) => c.id !== id),
-        })),
+        set((s) => {
+          const target = s.cashbookEntries.find((c) => c.id === id);
+          if (!target) return s;
+          const audit = {
+            id: `log-${Date.now()}`,
+            bookId: target.bookId,
+            actorName: `User (${s.currentRole})`,
+            action: 'CASHBOOK_ENTRY_DELETED',
+            entityType: 'cashbook',
+            entityId: id,
+            details: `Deleted Cashbook ${target.kind.toUpperCase()} (${target.mode.toUpperCase()}) ₹${(target.amountPaise / 100).toFixed(2)} (${target.date})${target.category ? ` [${target.category}]` : ''}${target.note ? ` - ${target.note}` : ''}`,
+            createdAt: new Date().toISOString(),
+          };
+          syncToServer('CASHBOOK_ENTRY_DELETED', { id, bookId: target.bookId }, audit);
+          return {
+            cashbookEntries: s.cashbookEntries.filter((c) => c.id !== id),
+            auditLogs: [audit, ...s.auditLogs],
+          };
+        }),
 
       addExpenseCategory: (category) =>
         set((s) => {
@@ -1677,10 +1757,14 @@ export const useUdhaarStore = create<UdhaarState>()(
                   : DEFAULT_REMINDER_SCHEDULE,
               }))
             : currentState.books;
+        const mergedActiveBookId = mergedBooks.some((b) => b.id === persisted.activeBookId)
+          ? persisted.activeBookId!
+          : mergedBooks[0].id;
         return {
           ...currentState,
           ...persisted,
           books: mergedBooks,
+          activeBookId: mergedActiveBookId,
           autoSendMessage: Boolean(persisted.autoSendMessage ?? currentState.autoSendMessage),
           pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
         };

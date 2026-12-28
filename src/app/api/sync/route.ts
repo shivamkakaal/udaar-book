@@ -273,6 +273,12 @@ export async function POST(req: Request) {
       }
     } else if (type === 'SET_PROMISE_DATE') {
       if (isUuid(payload.partyId)) {
+        const rawDate = typeof payload.promiseDate === 'string' ? payload.promiseDate.trim() : '';
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(rawDate);
+        const yearNum = match ? Number(match[1]) : 0;
+        if (rawDate !== '' && (!match || yearNum < 2000 || yearNum > 2100)) {
+          return NextResponse.json({ ok: true, skippedInvalidDate: true });
+        }
         const { data: existing } = await sb
           .from('parties')
           .select('tags')
@@ -281,8 +287,8 @@ export async function POST(req: Request) {
         const prevTags = Array.isArray(existing?.tags)
           ? (existing.tags as string[]).filter((t) => !t.startsWith('promise:'))
           : [];
-        if (payload.promiseDate) {
-          prevTags.push(`promise:${payload.promiseDate}`);
+        if (rawDate) {
+          prevTags.push(`promise:${rawDate}`);
         }
         const { error } = await sb
           .from('parties')
@@ -325,19 +331,27 @@ export async function POST(req: Request) {
       }
     } else if (type === 'RESTORE_TRANSACTION') {
       if (isUuid(payload.txId)) {
+        const keepVoid = Boolean(payload.isVoid);
         const { error } = await sb
           .from('transactions')
-          .update({ is_void: false, void_reason: null })
+          .update({
+            is_void: keepVoid,
+            void_reason: keepVoid ? (payload.voidReason ?? null) : null,
+          })
           .eq('id', payload.txId);
         if (error) throw error;
       }
     } else if (type === 'PERMANENT_DELETE_TRANSACTION' || type === 'PURGE_TRANSACTION') {
       if (isUuid(payload.txId)) {
+        const archiveReason =
+          typeof payload.voidReason === 'string' && payload.voidReason.trim()
+            ? payload.voidReason
+            : 'ARCHIVED_FROM_UI';
         const { error } = await sb
           .from('transactions')
           .update({
             is_void: true,
-            void_reason: type === 'PURGE_TRANSACTION' ? 'PURGED_FROM_UI' : 'ARCHIVED_FROM_UI',
+            void_reason: type === 'PURGE_TRANSACTION' ? 'PURGED_FROM_UI' : archiveReason,
           })
           .eq('id', payload.txId);
         if (error) throw error;

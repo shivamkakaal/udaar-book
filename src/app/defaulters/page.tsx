@@ -8,6 +8,7 @@ import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, tod
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
 import { BottomNav } from '@/components/BottomNav';
+import { PromiseDateInput } from '@/components/PromiseDateInput';
 
 type BucketFilter = 'all' | '0-15' | '16-30' | '31-60' | '60+';
 
@@ -36,9 +37,12 @@ function DefaultersContent() {
   const cashFlowStats = useMemo(() => {
     const today = todayIST();
     const weekAgo = addDays(today, -7);
+    const partyMap = new Map(parties.map((p) => [p.id, p]));
     let weeklyCollected = 0;
     for (const tx of transactions) {
       if (tx.bookId !== activeBookId || tx.isVoid || tx.archivedFromUi) continue;
+      const party = partyMap.get(tx.partyId);
+      if (party?.type !== 'customer') continue;
       if (tx.direction === 'got' && tx.entryDate >= weekAgo && tx.entryDate <= today) {
         weeklyCollected += tx.amountPaise;
       }
@@ -65,7 +69,7 @@ function DefaultersContent() {
     }
 
     return { weeklyCollected, totalPending, ageing, promiseToday, collectionToday };
-  }, [transactions, activeBookId, allPendingCustomers]);
+  }, [parties, transactions, activeBookId, allPendingCustomers]);
 
   const defaulters = useMemo(() => {
     const filtered = allPendingCustomers.filter(({ trust }) => {
@@ -87,7 +91,7 @@ function DefaultersContent() {
   }, [allPendingCustomers, sortBy, bucketFilter]);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-28">
+    <div className="min-h-screen bg-slate-50 pb-44">
       <header className="bg-rose-700 text-white px-4 pt-4 pb-5 rounded-b-2xl shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <div>
@@ -387,11 +391,10 @@ function DefaultersContent() {
                       Promise:{' '}
                       {party.promiseDate ? formatDateIN(party.promiseDate) : 'Set nahi'}
                     </span>
-                    <input
-                      type="date"
+                    <PromiseDateInput
                       value={party.promiseDate || ''}
-                      onChange={(e) => setPromiseDate(party.id, e.target.value)}
-                      aria-label={`Promise date for ${party.name}`}
+                      onSave={(next) => setPromiseDate(party.id, next)}
+                      ariaLabel={`Promise date for ${party.name}`}
                       className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-slate-50 text-slate-700"
                     />
                   </div>

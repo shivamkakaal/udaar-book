@@ -24,11 +24,15 @@ export default function CashbookPage() {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
 
   const [modalKind, setModalKind] = useState<'in' | 'out' | 'expense' | null>(null);
+  const [deletingEntryId, setDeletingEntryId] = useState<{
+    id: string;
+    label: string;
+  } | null>(null);
 
   useEffect(() => {
-    setModalOpen(Boolean(modalKind));
+    setModalOpen(Boolean(modalKind || deletingEntryId));
     return () => setModalOpen(false);
-  }, [modalKind, setModalOpen]);
+  }, [modalKind, deletingEntryId, setModalOpen]);
   const [amountRs, setAmountRs] = useState('');
   const [mode, setMode] = useState<'cash' | 'online'>('cash');
   const [date, setDate] = useState(todayIST());
@@ -112,7 +116,7 @@ export default function CashbookPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-40">
+    <div className="min-h-screen bg-slate-50 pb-56">
       <header className="bg-slate-900 text-white px-4 pt-4 pb-5 rounded-b-2xl">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
@@ -275,7 +279,12 @@ export default function CashbookPage() {
                     {entry.kind === 'in' ? '+' : '-'}{formatRupees(entry.amountPaise)}
                   </span>
                   <button
-                    onClick={() => deleteCashbookEntry(entry.id)}
+                    onClick={() =>
+                      setDeletingEntryId({
+                        id: entry.id,
+                        label: `${entry.kind.toUpperCase()} • ${formatRupees(entry.amountPaise)} (${formatDateIN(entry.date)})`,
+                      })
+                    }
                     className="p-1 text-slate-400 hover:text-rose-600"
                     title="Delete"
                   >
@@ -407,6 +416,36 @@ export default function CashbookPage() {
                 Save
               </button>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deletingEntryId && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-xl space-y-3">
+            <h2 className="text-base font-bold text-slate-900">Cashbook entry delete karein?</h2>
+            <p className="text-xs text-slate-600">
+              Kya aap pakka <strong>{deletingEntryId.label}</strong> ko delete karna chahte hain? Iska record Audit Log mein note ho jayega.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeletingEntryId(null)}
+                className="py-2.5 border border-slate-300 rounded-xl text-sm font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deleteCashbookEntry(deletingEntryId.id);
+                  setDeletingEntryId(null);
+                }}
+                className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-sm font-semibold"
+              >
+                Haan, Delete Karein
+              </button>
+            </div>
           </div>
         </div>
       )}

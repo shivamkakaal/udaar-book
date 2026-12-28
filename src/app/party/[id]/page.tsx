@@ -22,12 +22,14 @@ import {
   QrCode,
   FileSpreadsheet,
   Send,
+  Calculator,
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useUdhaarStore, resolvePartyPolicy } from '@/store/useUdhaarStore';
+import { PromiseDateInput } from '@/components/PromiseDateInput';
 import {
   formatRupees,
   formatDateIN,
@@ -74,6 +76,7 @@ function PartyLedgerContent() {
     auditLogs,
     autoSendMessage,
     messageChannel,
+    setMessageSettings,
   } = useUdhaarStore();
 
   const party = parties.find((p) => p.id === id);
@@ -88,7 +91,9 @@ function PartyLedgerContent() {
   const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | undefined>(undefined);
   const [isRecording, setIsRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState<MediaRecorder | null>(null);
-  const [sendWa, setSendWa] = useState(false);
+  const [sendWa, setSendWa] = useState(true);
+  const [showCalculator, setShowCalculator] = useState(false);
+  const [calcExpr, setCalcExpr] = useState('');
   const [showExtraEntryFields, setShowExtraEntryFields] = useState(false);
   const [limitConfirmed, setLimitConfirmed] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
@@ -177,7 +182,7 @@ function PartyLedgerContent() {
   const partyTxs = useMemo(
     () =>
       transactions
-        .filter((t) => t.partyId === id)
+        .filter((t) => t.partyId === id && !t.archivedFromUi)
         .sort((a, b) => b.entryDate.localeCompare(a.entryDate) || b.createdAt.localeCompare(a.createdAt)),
     [transactions, id]
   );
@@ -309,8 +314,43 @@ function PartyLedgerContent() {
     party.creditLimitPaise > 0 &&
     balance.totalDuePaise + newAmountPaise > party.creditLimitPaise;
 
+  const evaluateCalcExpr = (raw: string): number | null => {
+    const cleaned = raw.replace(/[^0-9.+\-*/]/g, '');
+    if (!cleaned) return null;
+    const tokens = cleaned.match(/(\d+(?:\.\d+)?|[+\-*/])/g);
+    if (!tokens || tokens.length === 0) return null;
+    const values: number[] = [];
+    const ops: string[] = [];
+    const applyOp = () => {
+      const b = values.pop();
+      const a = values.pop();
+      const op = ops.pop();
+      if (a === undefined || b === undefined || !op) return;
+      if (op === '+') values.push(a + b);
+      else if (op === '-') values.push(a - b);
+      else if (op === '*') values.push(a * b);
+      else if (op === '/') values.push(b === 0 ? a : a / b);
+    };
+    const prec = (op: string) => (op === '*' || op === '/' ? 2 : 1);
+    for (const tok of tokens) {
+      if (/^\d/.test(tok)) {
+        values.push(Number(tok));
+      } else {
+        while (ops.length > 0 && prec(ops[ops.length - 1]) >= prec(tok)) {
+          applyOp();
+        }
+        ops.push(tok);
+      }
+    }
+    while (ops.length > 0) applyOp();
+    const res = values[0];
+    return Number.isFinite(res) ? Math.max(0, Math.round(res * 100) / 100) : null;
+  };
+
   const openEntryModal = (dir: 'gave' | 'got') => {
-    setSendWa(useUdhaarStore.getState().autoSendMessage);
+    setSendWa(true);
+    setShowCalculator(false);
+    setCalcExpr('');
     if (dir === 'got') {
       setPaymentMode('cash');
     }
@@ -498,7 +538,7 @@ function PartyLedgerContent() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-50 pb-44">
+    <div className="flex flex-col min-h-screen bg-slate-50 pb-48">
       {/* Print-only PDF Statement Header & Table */}
       <div className="hidden print:block p-6 text-slate-900 bg-white">
         <div className="flex items-start justify-between border-b border-slate-300 pb-3 mb-4">
@@ -738,10 +778,10 @@ function PartyLedgerContent() {
                 </div>
                 <div className="flex items-center gap-1">
                   <span className="text-slate-500">Promise:</span>
-                  <input
-                    type="date"
+                  <PromiseDateInput
                     value={party.promiseDate || ''}
-                    onChange={(e) => setPromiseDate(party.id, e.target.value)}
+                    onSave={(next) => setPromiseDate(party.id, next)}
+                    ariaLabel={`Promise date for ${party.name}`}
                     className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-slate-50"
                   />
                 </div>
@@ -1019,17 +1059,86 @@ function PartyLedgerContent() {
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Kitne Paise (Amount ₹) *
                 </label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="0.01"
-                  required
-                  autoFocus
-                  value={amountRs}
-                  onChange={(e) => setAmountRs(e.target.value)}
-                  placeholder="₹ 0"
-                  className="w-full px-4 py-3.5 border-2 border-slate-300 focus:border-teal-600 rounded-2xl text-3xl font-extrabold text-center tracking-tight"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    required
+                    autoFocus
+                    value={amountRs}
+                    onChange={(e) => setAmountRs(e.target.value)}
+                    placeholder="₹ 0"
+                    className="flex-1 min-w-0 px-4 py-3.5 border-2 border-slate-300 focus:border-teal-600 rounded-2xl text-3xl font-extrabold text-center tracking-tight"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!showCalculator && amountRs) setCalcExpr(amountRs);
+                      setShowCalculator((v) => !v);
+                    }}
+                    title="Calculator"
+                    className={`p-3.5 rounded-2xl border-2 shrink-0 flex flex-col items-center justify-center ${
+                      showCalculator
+                        ? 'bg-teal-700 text-white border-teal-700'
+                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Calculator className="h-5 w-5" />
+                    <span className="text-[9px] font-bold mt-0.5">Calc</span>
+                  </button>
+                </div>
+                {showCalculator && (
+                  <div className="mt-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200 space-y-2">
+                    <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 text-right font-mono text-sm font-bold text-slate-800 min-h-[34px]">
+                      {calcExpr || '0'}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {['7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', 'C', '0', '.', '/'].map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            if (key === 'C') setCalcExpr('');
+                            else setCalcExpr((prev) => prev + key);
+                          }}
+                          className={`py-2 rounded-lg text-sm font-bold ${
+                            ['+', '-', '*', '/'].includes(key)
+                              ? 'bg-amber-100 text-amber-900'
+                              : key === 'C'
+                              ? 'bg-rose-100 text-rose-700'
+                              : 'bg-white text-slate-800 border border-slate-200'
+                          }`}
+                        >
+                          {key}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCalcExpr((prev) => prev.slice(0, -1))}
+                        className="py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
+                      >
+                        ⌫ Back
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const total = evaluateCalcExpr(calcExpr);
+                          if (total !== null) {
+                            setAmountRs(String(total));
+                            setCalcExpr(String(total));
+                          }
+                          setShowCalculator(false);
+                        }}
+                        className="py-2 bg-teal-700 text-white rounded-lg text-xs font-bold"
+                      >
+                        = Use Total
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {entryModal === 'got' && balance.totalDuePaise > 0 && (
                   <div className="flex items-center justify-center gap-2 mt-2">
                     <button
@@ -1090,22 +1199,88 @@ function PartyLedgerContent() {
                 </div>
               )}
 
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={sendWa}
-                  onChange={(e) => setSendWa(e.target.checked)}
-                  className="rounded accent-emerald-600"
-                />
-                <span>
-                  WhatsApp / SMS par receipt bhejein ({messageChannel === 'sms' ? 'SMS' : 'WhatsApp'})
-                </span>
-                {autoSendMessage && (
-                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
-                    Auto ON
-                  </span>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Date
+                  </label>
+                  <input
+                    type="date"
+                    value={entryDate}
+                    onChange={(e) => setEntryDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Note / Description
+                  </label>
+                  <input
+                    type="text"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="Bill / item details"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Camera className="h-4 w-4 text-teal-700" />
+                  <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Bill ki Photo Lagayein'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => setBillPhotoUrl(reader.result as string);
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                {billPhotoUrl && (
+                  <img
+                    src={billPhotoUrl}
+                    alt="Bill preview"
+                    className="mt-2 h-16 w-16 object-cover rounded-lg border border-slate-200"
+                  />
                 )}
-              </label>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                <label className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-800">
+                  <span className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={sendWa}
+                      onChange={(e) => setSendWa(e.target.checked)}
+                      className="rounded accent-emerald-600 h-4 w-4"
+                    />
+                    Message bhejein (Save ke baad)
+                  </span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                    {(['whatsapp', 'sms'] as const).map((ch) => (
+                      <button
+                        key={ch}
+                        type="button"
+                        onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
+                        className={`px-2 py-0.5 rounded-md font-bold ${
+                          messageChannel === ch
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+              </div>
 
               <button
                 type="submit"
@@ -1123,63 +1298,11 @@ function PartyLedgerContent() {
               >
                 {showExtraEntryFields
                   ? 'Kam Details Dikhayein ▴'
-                  : 'Date, Note, Bill Photo / Voice add karein ▾'}
+                  : 'Voice Note / Byaaj Terms dekhein ▾'}
               </button>
 
               {showExtraEntryFields && (
                 <div className="space-y-3 pt-1 border-t border-slate-100">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Date
-                      </label>
-                      <input
-                        type="date"
-                        value={entryDate}
-                        onChange={(e) => setEntryDate(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Note (optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={note}
-                        onChange={(e) => setNote(e.target.value)}
-                        placeholder="Bill / item details"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="flex items-center justify-center gap-2 w-full py-2 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
-                      <Camera className="h-4 w-4 text-teal-700" />
-                      <span>{billPhotoUrl ? 'Bill Photo Badlein' : 'Kachcha Bill Scan / Photo Khinchein'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          if (!file) return;
-                          const reader = new FileReader();
-                          reader.onload = () => setBillPhotoUrl(reader.result as string);
-                          reader.readAsDataURL(file);
-                        }}
-                      />
-                    </label>
-                    {billPhotoUrl && (
-                      <img
-                        src={billPhotoUrl}
-                        alt="Bill preview"
-                        className="mt-2 h-20 w-20 object-cover rounded-lg border border-slate-200"
-                      />
-                    )}
-                  </div>
 
                   <div>
                     <button
@@ -1472,9 +1595,15 @@ function PartyLedgerContent() {
                   interestOverride: epInterest
                     ? {
                         interestEnabled: true,
-                        graceValue: Math.max(0, Number(epGraceDays) || book.defaultPolicy.graceValue),
+                        graceValue:
+                          epGraceDays.trim() === ''
+                            ? book.defaultPolicy.graceValue
+                            : Math.max(0, Number(epGraceDays) || 0),
                         graceUnit: 'days',
-                        ratePercent: Math.max(0, Number(epRatePercent) || book.defaultPolicy.ratePercent),
+                        ratePercent:
+                          epRatePercent.trim() === ''
+                            ? book.defaultPolicy.ratePercent
+                            : Math.max(0, Number(epRatePercent) || 0),
                         ratePeriod: 'monthly',
                       }
                     : { interestEnabled: false },
