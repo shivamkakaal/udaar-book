@@ -3,7 +3,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Wallet, Plus, Trash2, X } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, todayIST } from '@/lib/format';
+import { formatRupees, formatDateIN, formatTimeIN, todayIST } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { BottomNav } from '@/components/BottomNav';
 
@@ -271,7 +271,10 @@ export default function CashbookPage() {
                         {entry.category}
                       </span>
                     )}
-                    <span className="text-[11px] text-slate-400">{formatDateIN(entry.date)}</span>
+                    <span className="text-[11px] text-slate-400">
+                      {formatDateIN(entry.date)}
+                      {entry.createdAt ? ` • ${formatTimeIN(entry.createdAt)}` : ''}
+                    </span>
                   </div>
                   {entry.note && <p className="text-xs text-slate-700 mt-1">{entry.note}</p>}
                 </div>

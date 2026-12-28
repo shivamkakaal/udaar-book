@@ -4,7 +4,7 @@ import { Suspense } from 'react';
 import { useParams } from 'next/navigation';
 import { IndianRupee, ShieldCheck, Calendar, Store } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildUpiDeepLink, resolveUpiId, SHOP_DISPLAY_NAME } from '@/lib/format';
+import { formatRupees, formatDateIN, formatTimeIN, buildUpiDeepLink, resolveUpiId, SHOP_DISPLAY_NAME } from '@/lib/format';
 
 function CustomerPublicViewContent() {
   const { token } = useParams<{ token: string }>();
@@ -99,6 +99,7 @@ function CustomerPublicViewContent() {
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5">
                 {formatDateIN(tx.entryDate)}
+                {tx.createdAt ? ` • ${formatTimeIN(tx.createdAt)}` : ''}
                 {tx.note ? ` • ${tx.note}` : ''}
               </div>
             </div>

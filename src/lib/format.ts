@@ -42,6 +42,20 @@ export function formatDateIN(isoDate: string): string {
   });
 }
 
+export function formatTimeIN(isoTimestamp?: string): string {
+  if (!isoTimestamp) return '';
+  const d = new Date(isoTimestamp);
+  if (Number.isNaN(d.getTime())) return '';
+  return d
+    .toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Kolkata',
+    })
+    .toUpperCase();
+}
+
 export function todayIST(): string {
   const now = new Date();
   const istOffset = 5.5 * 60 * 60 * 1000;

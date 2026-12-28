@@ -3,6 +3,7 @@ import {
   buildEntryMessage,
   buildReminderMessage,
   buildWhatsAppReceiptText,
+  formatTimeIN,
   isValidPromiseDate,
 } from './format';
 
@@ -77,5 +78,11 @@ describe('Message payment footer & promise date validation', () => {
     expect(isValidPromiseDate('1920-01-15')).toBe(false);
     expect(isValidPromiseDate('2027-02-30')).toBe(false);
     expect(isValidPromiseDate('')).toBe(false);
+  });
+
+  it('formats IST entry timestamps cleanly and returns empty string for invalid input', () => {
+    expect(formatTimeIN('2026-12-28T10:21:00.000Z')).toBe('03:51 PM');
+    expect(formatTimeIN('')).toBe('');
+    expect(formatTimeIN(undefined)).toBe('');
   });
 });

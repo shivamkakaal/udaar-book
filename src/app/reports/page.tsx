@@ -14,6 +14,7 @@ import { useUdhaarStore } from '@/store/useUdhaarStore';
 import {
   formatRupees,
   formatDateIN,
+  formatTimeIN,
   buildWhatsAppUrl,
   buildReminderMessage,
   todayIST,
@@ -209,11 +210,12 @@ function ReportsContent() {
   const handleExportCsv = () => {
     if (reportTab === 'transactions') {
       const rows = [
-        ['Date', 'Party', 'Phone', 'Type', 'Amount (Rs)', 'Mode', 'Note', 'Status'],
+        ['Date', 'Time', 'Party', 'Phone', 'Type', 'Amount (Rs)', 'Mode', 'Note', 'Status'],
         ...filteredTransactions.map((t) => {
           const p = partyMap.get(t.partyId);
           return [
             t.entryDate,
+            formatTimeIN(t.createdAt),
             p?.name ?? 'Unknown',
             p?.phone ?? '',
             t.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
@@ -235,9 +237,10 @@ function ReportsContent() {
     }
 
     const rows = [
-      ['Date', 'Type', 'Mode', 'Category', 'Amount (Rs)', 'Note'],
+      ['Date', 'Time', 'Type', 'Mode', 'Category', 'Amount (Rs)', 'Note'],
       ...filteredCashbook.map((c) => [
         c.date,
+        formatTimeIN(c.createdAt),
         c.kind.toUpperCase(),
         c.mode.toUpperCase(),
         c.category ?? '-',
@@ -267,9 +270,9 @@ function ReportsContent() {
     if (reportTab === 'transactions') {
       autoTable(doc, {
         startY: 76,
-        head: [['Date', 'Party', 'Type', 'Amount', 'Mode', 'Note', 'Status']],
+        head: [['Date & Time', 'Party', 'Type', 'Amount', 'Mode', 'Note', 'Status']],
         body: filteredTransactions.map((t) => [
-          formatDateIN(t.entryDate),
+          `${formatDateIN(t.entryDate)}${t.createdAt ? `, ${formatTimeIN(t.createdAt)}` : ''}`,
           partyMap.get(t.partyId)?.name ?? 'Unknown',
           t.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
           formatRsAscii(t.amountPaise),
@@ -284,9 +287,9 @@ function ReportsContent() {
     } else {
       autoTable(doc, {
         startY: 76,
-        head: [['Date', 'Type', 'Mode', 'Category', 'Amount', 'Note']],
+        head: [['Date & Time', 'Type', 'Mode', 'Category', 'Amount', 'Note']],
         body: filteredCashbook.map((c) => [
-          formatDateIN(c.date),
+          `${formatDateIN(c.date)}${c.createdAt ? `, ${formatTimeIN(c.createdAt)}` : ''}`,
           c.kind.toUpperCase(),
           c.mode.toUpperCase(),
           c.category ?? '-',
@@ -514,7 +517,10 @@ function ReportsContent() {
                         {partyMap.get(tx.partyId)?.name ?? 'Unknown'}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {formatDateIN(tx.entryDate)} • {tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}
+                        {formatDateIN(tx.entryDate)}
+                        {tx.createdAt ? ` • ${formatTimeIN(tx.createdAt)}` : ''}
+                        {' • '}
+                        {tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}
                         {tx.paymentMode ? ` (${tx.paymentMode.toUpperCase()})` : ''}
                       </div>
                     </div>
@@ -630,7 +636,10 @@ function ReportsContent() {
                         {c.kind.toUpperCase()} {c.category ? `• ${c.category}` : ''}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {formatDateIN(c.date)} • {c.mode.toUpperCase()}
+                        {formatDateIN(c.date)}
+                        {c.createdAt ? ` • ${formatTimeIN(c.createdAt)}` : ''}
+                        {' • '}
+                        {c.mode.toUpperCase()}
                         {c.note ? ` • ${c.note}` : ''}
                       </div>
                     </div>

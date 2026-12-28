@@ -34,6 +34,7 @@ import { PromiseDateInput } from '@/components/PromiseDateInput';
 import {
   formatRupees,
   formatDateIN,
+  formatTimeIN,
   todayIST,
   buildEntryMessage,
   buildReminderMessage,
@@ -602,9 +603,9 @@ function PartyLedgerContent() {
 
     autoTable(doc, {
       startY: 100,
-      head: [['Date', 'Entry', 'Note', 'Amount', 'Balance', 'Mode', 'Status']],
+      head: [['Date & Time', 'Entry', 'Note', 'Amount', 'Balance', 'Mode', 'Status']],
       body: runningLedgerRows.map(({ tx, balancePaise }) => [
-        formatDateIN(tx.entryDate),
+        `${formatDateIN(tx.entryDate)}${tx.createdAt ? `, ${formatTimeIN(tx.createdAt)}` : ''}`,
         tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
         tx.note ?? '-',
         formatRsAscii(tx.amountPaise),
@@ -626,10 +627,11 @@ function PartyLedgerContent() {
   const handleDownloadLedgerCsv = () => {
     const rows = [
       ['Shop', SHOP_DISPLAY_NAME, 'Party', party.name, 'Phone', party.phone || ''],
-      ['Naam', 'Date', 'Entry', 'Note', 'Amount (Rs)', 'Balance (Rs)', 'Mode', 'Status'],
+      ['Naam', 'Date', 'Time', 'Entry', 'Note', 'Amount (Rs)', 'Balance (Rs)', 'Mode', 'Status'],
       ...runningLedgerRows.map(({ tx, balancePaise }) => [
         party.name,
         tx.entryDate,
+        formatTimeIN(tx.createdAt),
         tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya',
         tx.note ?? '',
         (tx.amountPaise / 100).toFixed(2),
@@ -684,7 +686,10 @@ function PartyLedgerContent() {
           <tbody>
             {runningLedgerRows.map(({ tx, balancePaise }) => (
               <tr key={tx.id} className={`border-b border-slate-200 ${tx.isVoid ? 'line-through text-slate-400' : ''}`}>
-                <td className="py-1.5">{formatDateIN(tx.entryDate)}</td>
+                <td className="py-1.5">
+                  {formatDateIN(tx.entryDate)}
+                  {tx.createdAt ? ` • ${formatTimeIN(tx.createdAt)}` : ''}
+                </td>
                 <td className="py-1.5">{tx.direction === 'gave' ? 'Maine Diya' : 'Maine Liya'}</td>
                 <td className="py-1.5">{tx.note ?? '-'}</td>
                 <td className="py-1.5 text-right">{formatRupees(tx.amountPaise)}</td>
@@ -987,7 +992,10 @@ function PartyLedgerContent() {
                   >
                     {tx.direction === 'gave' ? 'Paise Diye' : 'Paise Mile'}
                   </span>
-                  <span className="text-xs text-slate-500">{formatDateIN(tx.entryDate)}</span>
+                  <span className="text-xs text-slate-500">
+                    {formatDateIN(tx.entryDate)}
+                    {tx.createdAt ? ` • ${formatTimeIN(tx.createdAt)}` : ''}
+                  </span>
                   {tx.paymentMode && (
                     <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-semibold uppercase">
                       {tx.paymentMode}
@@ -1162,20 +1170,20 @@ function PartyLedgerContent() {
       <div className="h-36 shrink-0 print:hidden" aria-hidden="true" />
 
       {/* Bottom Action Bar: Paise Diye / Paise Mile (leaves right slot for Glodu) */}
-      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 pl-3 pr-20 py-2.5 grid grid-cols-2 gap-2 print:hidden">
+      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 pl-3 pr-20 py-2.5 grid grid-cols-2 gap-2.5 print:hidden">
         <button
           onClick={() => openEntryModal('gave')}
-          className="py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-xs shadow-sm active:scale-[0.98] leading-tight"
+          className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-[13px] shadow-sm active:scale-[0.98] leading-tight"
         >
           <div>Paise Diye</div>
-          <div className="text-[10px] font-semibold text-rose-100">(You Gave)</div>
+          <div className="text-[11px] font-semibold text-rose-100">(You Gave)</div>
         </button>
         <button
           onClick={() => openEntryModal('got')}
-          className="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs shadow-sm active:scale-[0.98] leading-tight"
+          className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-[13px] shadow-sm active:scale-[0.98] leading-tight"
         >
           <div>Paise Mile</div>
-          <div className="text-[10px] font-semibold text-emerald-100">(You Got)</div>
+          <div className="text-[11px] font-semibold text-emerald-100">(You Got)</div>
         </button>
       </div>
 
@@ -1248,7 +1256,7 @@ function PartyLedgerContent() {
               className="w-full max-w-md h-[100dvh] flex flex-col bg-slate-50 overflow-hidden"
             >
               {/* Top Title Header */}
-              <div className="shrink-0 bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-2">
+              <div className="shrink-0 bg-white border-b border-slate-200 px-3.5 py-2.5 flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setEntryModal(null)}
@@ -1258,7 +1266,7 @@ function PartyLedgerContent() {
                   <ArrowLeft className="h-5 w-5" />
                 </button>
                 <h2
-                  className={`text-sm font-extrabold truncate flex-1 ${
+                  className={`text-base font-extrabold truncate flex-1 ${
                     isGave ? 'text-rose-700' : 'text-emerald-700'
                   }`}
                 >
@@ -1268,12 +1276,12 @@ function PartyLedgerContent() {
                 </h2>
               </div>
 
-              {/* Upper Form Fields (Fits cleanly on 1 screen with zero scroll) */}
-              <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-1.5">
+              {/* Upper Form Fields (Broader touch targets, fits cleanly on 1 screen) */}
+              <div className="flex-1 min-h-0 overflow-y-auto px-3 py-2.5 space-y-2">
                 {/* Big Amount Box */}
-                <div className="bg-white border-2 border-slate-200 focus-within:border-teal-600 rounded-xl px-3 py-2 flex items-center justify-between gap-2 shadow-2xs">
+                <div className="bg-white border-2 border-slate-200 focus-within:border-teal-600 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs">
                   <span
-                    className={`text-2xl font-extrabold shrink-0 ${
+                    className={`text-[26px] leading-none font-extrabold shrink-0 ${
                       isGave ? 'text-rose-600' : 'text-emerald-600'
                     }`}
                   >
@@ -1289,7 +1297,7 @@ function PartyLedgerContent() {
                     }}
                     placeholder="0"
                     aria-label="Amount in Rupees"
-                    className={`flex-1 min-w-0 bg-transparent text-2xl font-extrabold tracking-tight focus:outline-none ${
+                    className={`flex-1 min-w-0 bg-transparent text-[26px] leading-none font-extrabold tracking-tight focus:outline-none ${
                       isGave ? 'text-rose-700' : 'text-emerald-700'
                     }`}
                   />
@@ -1303,7 +1311,7 @@ function PartyLedgerContent() {
                       <button
                         type="button"
                         onClick={() => handleCalcInput(String(Math.max(0, calcMemory)))}
-                        className="text-[10px] font-bold bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded"
+                        className="text-[11px] font-bold bg-amber-100 text-amber-900 px-2 py-1 rounded"
                         title="Recall Memory"
                       >
                         M:{calcMemory}
@@ -1314,17 +1322,17 @@ function PartyLedgerContent() {
 
                 {/* Payment Mode & Poora Baaki quick row for Paise Mile */}
                 {!isGave && (
-                  <div className="flex items-center justify-between gap-1.5">
-                    <div className="grid grid-cols-3 gap-1 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="grid grid-cols-3 gap-1.5 flex-1">
                       {(['cash', 'upi', 'bank'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
                           onClick={() => setPaymentMode(m)}
-                          className={`py-1 rounded-lg text-[11px] font-bold uppercase border ${
+                          className={`py-2 rounded-xl text-xs font-bold uppercase border ${
                             paymentMode === m
                               ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-white border-slate-200 text-slate-600'
+                              : 'bg-white border-slate-200 text-slate-700'
                           }`}
                         >
                           {m}
@@ -1335,7 +1343,7 @@ function PartyLedgerContent() {
                       <button
                         type="button"
                         onClick={() => handleCalcInput(String(balance.totalDuePaise / 100))}
-                        className="px-2.5 py-1 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-lg text-[11px] font-bold shrink-0"
+                        className="px-3 py-2 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold shrink-0"
                       >
                         Poora {formatRupees(balance.totalDuePaise)}
                       </button>
@@ -1383,7 +1391,7 @@ function PartyLedgerContent() {
                     onBlur={handleTextBlur}
                     placeholder="Items, bill no., quantity"
                     aria-label="Note or description"
-                    className="w-full pl-3 pr-9 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-teal-600"
+                    className="w-full pl-3.5 pr-11 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:border-teal-600"
                   />
                   <button
                     type="button"
@@ -1413,7 +1421,7 @@ function PartyLedgerContent() {
                       }
                     }}
                     title="Voice Note"
-                    className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded-lg ${
+                    className={`absolute right-1.5 top-1/2 -translate-y-1/2 p-2 rounded-lg ${
                       isRecording
                         ? 'bg-rose-100 text-rose-700'
                         : voiceNoteUrl
@@ -1421,21 +1429,21 @@ function PartyLedgerContent() {
                         : 'text-slate-500 hover:bg-slate-100'
                     }`}
                   >
-                    {isRecording ? <Square className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                    {isRecording ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
                   </button>
                 </div>
 
                 {/* Date + Bill Photo + PDF row */}
-                <div className="grid grid-cols-12 gap-1.5">
+                <div className="grid grid-cols-12 gap-2">
                   <input
                     type="date"
                     value={entryDate}
                     onChange={(e) => setEntryDate(e.target.value)}
                     aria-label="Entry Date"
-                    className="col-span-5 px-2 py-1.5 bg-white border border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700"
+                    className="col-span-5 px-2.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700"
                   />
-                  <label className="col-span-4 flex items-center justify-center gap-1 px-2 py-1.5 bg-white border border-dashed border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
-                    <Camera className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                  <label className="col-span-4 flex items-center justify-center gap-1.5 px-2.5 py-2.5 bg-white border border-dashed border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <Camera className="h-4 w-4 text-teal-700 shrink-0" />
                     <span className="truncate">
                       {billPhotoUrl && !billPhotoUrl.startsWith('data:application/pdf') ? 'Photo ✓' : 'Bill Photo'}
                     </span>
@@ -1447,8 +1455,8 @@ function PartyLedgerContent() {
                       onChange={handleBillUpload}
                     />
                   </label>
-                  <label className="col-span-3 flex items-center justify-center gap-1 px-2 py-1.5 bg-white border border-dashed border-slate-300 rounded-xl text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
-                    <FileText className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                  <label className="col-span-3 flex items-center justify-center gap-1.5 px-2.5 py-2.5 bg-white border border-dashed border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                    <FileText className="h-4 w-4 text-teal-700 shrink-0" />
                     <span className="truncate">
                       {billPhotoUrl?.startsWith('data:application/pdf') ? 'PDF ✓' : 'PDF'}
                     </span>
@@ -1490,8 +1498,8 @@ function PartyLedgerContent() {
                 )}
 
                 {/* Message Option (Default ON) + WhatsApp / SMS (only shown when checked) */}
-                <div className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 min-h-[38px]">
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
+                <div className="bg-white border border-slate-200 rounded-xl px-3 py-2 flex items-center justify-between gap-2 min-h-[44px]">
+                  <label className="flex items-center gap-2 text-[13px] font-bold text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={sendWa}
@@ -1501,13 +1509,13 @@ function PartyLedgerContent() {
                     <span>Message bhejein</span>
                   </label>
                   {sendWa && (
-                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] shrink-0">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs shrink-0">
                       {(['whatsapp', 'sms'] as const).map((ch) => (
                         <button
                           key={ch}
                           type="button"
                           onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
-                          className={`px-2 py-0.5 rounded-md font-bold ${
+                          className={`px-3 py-1 rounded-md font-bold ${
                             messageChannel === ch
                               ? 'bg-emerald-600 text-white'
                               : 'text-slate-600'
@@ -1522,13 +1530,13 @@ function PartyLedgerContent() {
               </div>
 
               {/* Pinned Bottom SAVE Button + Built-in Khatabook Calculator Keypad */}
-              <div className="shrink-0 bg-white border-t border-slate-200 px-2.5 pt-2 pb-2 space-y-1.5">
-                <div className="flex items-center gap-1.5">
+              <div className="shrink-0 bg-white border-t border-slate-200 px-3 pt-2.5 pb-2.5 space-y-2">
+                <div className="flex items-center gap-2">
                   <button
                     type="submit"
                     disabled={!canSaveEntry || isSavingEntry}
                     onMouseDown={(e) => e.preventDefault()}
-                    className={`flex-1 py-2.5 rounded-xl font-extrabold text-sm transition-colors ${
+                    className={`flex-1 py-3 rounded-xl font-extrabold text-base transition-colors ${
                       !canSaveEntry || isSavingEntry
                         ? isGave
                           ? 'bg-rose-200 text-rose-500 cursor-not-allowed'
@@ -1554,7 +1562,7 @@ function PartyLedgerContent() {
                           document.activeElement.blur();
                         }
                       }}
-                      className="px-2.5 py-2.5 rounded-xl border border-slate-300 bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1 shrink-0"
+                      className="px-3 py-3 rounded-xl border border-slate-300 bg-slate-100 text-slate-700 text-xs font-bold flex items-center gap-1.5 shrink-0"
                     >
                       <Calculator className="h-4 w-4" />
                       <span>Calc</span>
@@ -1563,8 +1571,8 @@ function PartyLedgerContent() {
                 </div>
 
                 {!isNoteFocused && (
-                  <div className="space-y-1 select-none">
-                    <div className="grid grid-cols-5 gap-1">
+                  <div className="space-y-1.5 select-none">
+                    <div className="grid grid-cols-5 gap-1.5">
                       {[
                         { label: 'C', val: 'C', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
                         { label: 'M+', val: 'M+', cls: 'bg-slate-100 text-slate-700 border-slate-200' },
@@ -1576,14 +1584,14 @@ function PartyLedgerContent() {
                           key={btn.label}
                           type="button"
                           onClick={() => appendCalcKey(btn.val)}
-                          className={`py-1.5 rounded-lg border text-xs font-extrabold active:scale-95 ${btn.cls}`}
+                          className={`py-2 rounded-xl border text-xs sm:text-sm font-extrabold active:scale-95 ${btn.cls}`}
                         >
                           {btn.label}
                         </button>
                       ))}
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1">
+                    <div className="grid grid-cols-4 gap-1.5">
                       {[
                         '7', '8', '9', '÷',
                         '4', '5', '6', '×',
@@ -1597,7 +1605,7 @@ function PartyLedgerContent() {
                             key={key}
                             type="button"
                             onClick={() => appendCalcKey(key)}
-                            className={`py-2 rounded-lg border text-sm font-extrabold active:scale-95 ${
+                            className={`py-2.5 rounded-xl border text-base font-extrabold active:scale-95 ${
                               isEq
                                 ? 'bg-teal-700 text-white border-teal-700'
                                 : isOp
