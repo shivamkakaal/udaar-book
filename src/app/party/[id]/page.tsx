@@ -26,9 +26,6 @@ import {
   Calculator,
   X,
 } from 'lucide-react';
-import QRCode from 'qrcode';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { useUdhaarStore, resolvePartyPolicy, resolveEffectiveTxPolicy } from '@/store/useUdhaarStore';
 import { PromiseDateInput } from '@/components/PromiseDateInput';
 import {
@@ -318,7 +315,8 @@ function PartyLedgerContent() {
   useEffect(() => {
     if (!requestMoneyModal || !upiDeepLink) return;
     let active = true;
-    QRCode.toDataURL(upiDeepLink, { width: 280, margin: 2 })
+    import('qrcode')
+      .then((mod) => mod.default.toDataURL(upiDeepLink, { width: 280, margin: 2 }))
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -577,7 +575,11 @@ function PartyLedgerContent() {
     setRequestMoneyModal(true);
   };
 
-  const handleDownloadLedgerPdf = () => {
+  const handleDownloadLedgerPdf = async () => {
+    const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+      import('jspdf'),
+      import('jspdf-autotable'),
+    ]);
     const safeName = party.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'party';
     const formatRsAscii = (paise: number) => {
       const isNeg = paise < 0;

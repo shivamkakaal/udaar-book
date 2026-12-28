@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { Geist, Geist_Mono } from 'next/font/google';
 import { AuthGate } from '@/components/AuthGate';
 import { GloduButton } from '@/components/GloduButton';
+import { ServiceWorkerRegistrar } from '@/components/ServiceWorkerRegistrar';
 import './globals.css';
 
 const geistSans = Geist({
@@ -49,6 +50,7 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-slate-50 text-slate-900`}
       >
         <div className="mx-auto min-h-screen max-w-md bg-white shadow-sm pb-20">
+          <ServiceWorkerRegistrar />
           <Suspense fallback={null}>
             <AuthGate>
               {children}

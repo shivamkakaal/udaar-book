@@ -160,6 +160,100 @@ export function resolveEffectiveTxPolicy(
   return tx.policySnapshot;
 }
 
+export function computePartyBalanceFromData(
+  party: Party,
+  bookDefaultPolicy: InterestPolicySnapshot,
+  activeTxs: Transaction[],
+  partyAdjustments: Adjustment[],
+  asOfDate: string = todayIST()
+): PartyBalanceSummary {
+  const creditDir = party.type === 'customer' ? 'gave' : 'got';
+  const paymentDir = party.type === 'customer' ? 'got' : 'gave';
+
+  const creditEntries: CreditEntry[] = [];
+  const paymentEvents: PaymentEvent[] = [];
+
+  for (const t of activeTxs) {
+    if (t.isVoid || t.archivedFromUi) continue;
+    if (t.direction === creditDir) {
+      const effPolicy = resolveEffectiveTxPolicy(t, bookDefaultPolicy, party.interestOverride);
+      const effInterestFreeTill = t.isOpeningBalance
+        ? computeInterestFreeTill(t.entryDate, t.dueDate, effPolicy)
+        : t.interestFreeTill;
+      creditEntries.push({
+        id: t.id,
+        principalPaise: t.amountPaise,
+        entryDate: t.entryDate,
+        dueDate: t.dueDate,
+        interestFreeTill: effInterestFreeTill,
+        policy: effPolicy,
+      });
+    } else if (t.direction === paymentDir) {
+      paymentEvents.push({
+        id: t.id,
+        date: t.entryDate,
+        amountPaise: t.amountPaise,
+      });
+    }
+  }
+
+  const waiverEvents: WaiverEvent[] = partyAdjustments.map((a) => ({
+    id: a.id,
+    date: a.date,
+    entryId: a.transactionId,
+    amountPaise: a.amountPaise,
+    type: a.type,
+    reason: a.reason,
+  }));
+
+  const ledgerStates = computeLedgerInterest(creditEntries, paymentEvents, waiverEvents, asOfDate);
+
+  const principalPaise = Math.max(
+    0,
+    ledgerStates.reduce((sum, st) => sum + Math.max(0, st.outstandingPrincipalPaise), 0)
+  );
+  const interestPaise = Math.max(
+    0,
+    ledgerStates.reduce((sum, st) => sum + Math.max(0, st.netInterestPaise), 0)
+  );
+  const totalDuePaise = principalPaise + interestPaise;
+
+  const openDueDates: string[] = [];
+  const openCreditDates: string[] = [];
+  for (let idx = 0; idx < creditEntries.length; idx++) {
+    if (ledgerStates[idx].outstandingPrincipalPaise > 0) {
+      openDueDates.push(creditEntries[idx].dueDate);
+      openCreditDates.push(creditEntries[idx].entryDate);
+    }
+  }
+  openDueDates.sort();
+  openCreditDates.sort();
+
+  const nextDueDate = party.dueDate || openDueDates[0] || null;
+  const oldestUnpaidDate = openCreditDates[0] ?? null;
+  const oldestPendingDays =
+    oldestUnpaidDate && totalDuePaise > 0
+      ? Math.max(0, diffDays(oldestUnpaidDate, asOfDate))
+      : 0;
+  const isOverdue =
+    totalDuePaise > 0 &&
+    ((nextDueDate !== null && nextDueDate < asOfDate) ||
+      (party.type === 'customer' && oldestPendingDays >= 16));
+  const isOverLimit =
+    party.creditLimitPaise !== undefined &&
+    party.creditLimitPaise > 0 &&
+    totalDuePaise > party.creditLimitPaise;
+
+  return {
+    principalPaise,
+    interestPaise,
+    totalDuePaise,
+    isOverdue,
+    nextDueDate,
+    isOverLimit,
+  };
+}
+
 const DEFAULT_POLICY: InterestPolicySnapshot = {
   interestEnabled: true,
   graceValue: 30,
@@ -565,7 +659,7 @@ export const useUdhaarStore = create<UdhaarState>()(
 
       hydrateFromServer: async (force = false) => {
         if (isHydrating) return;
-        if (!force && get().isHydrated && Date.now() - lastHydrateSuccessAt < 20_000) {
+        if (!force && get().isHydrated && Date.now() - lastHydrateSuccessAt < 60_000) {
           return;
         }
         const currentPending = readOfflineQueue().length;
@@ -1655,10 +1749,6 @@ export const useUdhaarStore = create<UdhaarState>()(
       getPartyBalance: (partyId, asOfDate = todayIST()) => {
         const state = get();
         const party = state.parties.find((p) => p.id === partyId);
-        const activeTxs = state.transactions.filter(
-          (t) => t.partyId === partyId && !t.isVoid && !t.archivedFromUi
-        );
-
         if (!party) {
           return {
             principalPaise: 0,
@@ -1669,95 +1759,18 @@ export const useUdhaarStore = create<UdhaarState>()(
             isOverLimit: false,
           };
         }
-
         const book = state.books.find((b) => b.id === party.bookId) ?? state.books[0];
-        const creditDir = party.type === 'customer' ? 'gave' : 'got';
-        const paymentDir = party.type === 'customer' ? 'got' : 'gave';
-
-        const creditEntries: CreditEntry[] = activeTxs
-          .filter((t) => t.direction === creditDir)
-          .map((t) => {
-            const effPolicy = resolveEffectiveTxPolicy(
-              t,
-              book.defaultPolicy,
-              party.interestOverride
-            );
-            const effInterestFreeTill = t.isOpeningBalance
-              ? computeInterestFreeTill(t.entryDate, t.dueDate, effPolicy)
-              : t.interestFreeTill;
-            return {
-              id: t.id,
-              principalPaise: t.amountPaise,
-              entryDate: t.entryDate,
-              dueDate: t.dueDate,
-              interestFreeTill: effInterestFreeTill,
-              policy: effPolicy,
-            };
-          });
-
-        const paymentEvents: PaymentEvent[] = activeTxs
-          .filter((t) => t.direction === paymentDir)
-          .map((t) => ({
-            id: t.id,
-            date: t.entryDate,
-            amountPaise: t.amountPaise,
-          }));
-
-        const waiverEvents: WaiverEvent[] = state.adjustments
-          .filter((a) => a.partyId === partyId)
-          .map((a) => ({
-            id: a.id,
-            date: a.date,
-            entryId: a.transactionId,
-            amountPaise: a.amountPaise,
-            type: a.type,
-            reason: a.reason,
-          }));
-
-        const ledgerStates = computeLedgerInterest(creditEntries, paymentEvents, waiverEvents, asOfDate);
-
-        const principalPaise = Math.max(
-          0,
-          ledgerStates.reduce((sum, st) => sum + Math.max(0, st.outstandingPrincipalPaise), 0)
+        const activeTxs = state.transactions.filter(
+          (t) => t.partyId === partyId && !t.isVoid && !t.archivedFromUi
         );
-        const interestPaise = Math.max(
-          0,
-          ledgerStates.reduce((sum, st) => sum + Math.max(0, st.netInterestPaise), 0)
+        const partyAdjustments = state.adjustments.filter((a) => a.partyId === partyId);
+        return computePartyBalanceFromData(
+          party,
+          book.defaultPolicy,
+          activeTxs,
+          partyAdjustments,
+          asOfDate
         );
-        const totalDuePaise = principalPaise + interestPaise;
-
-        const openDueDates = creditEntries
-          .filter((_, idx) => ledgerStates[idx].outstandingPrincipalPaise > 0)
-          .map((e) => e.dueDate)
-          .sort();
-        const openCreditDates = creditEntries
-          .filter((_, idx) => ledgerStates[idx].outstandingPrincipalPaise > 0)
-          .map((e) => e.entryDate)
-          .sort();
-
-        const nextDueDate = party.dueDate || openDueDates[0] || null;
-        const oldestUnpaidDate = openCreditDates[0] ?? null;
-        const oldestPendingDays =
-          oldestUnpaidDate && totalDuePaise > 0
-            ? Math.max(0, diffDays(oldestUnpaidDate, asOfDate))
-            : 0;
-        const isOverdue =
-          totalDuePaise > 0 &&
-          ((nextDueDate !== null && nextDueDate < asOfDate) ||
-            (party.type === 'customer' && oldestPendingDays >= 16));
-        const isOverLimit =
-          party.creditLimitPaise !== undefined &&
-          party.creditLimitPaise > 0 &&
-          totalDuePaise > party.creditLimitPaise;
-
-        return {
-          principalPaise,
-          interestPaise,
-          totalDuePaise,
-          isOverdue,
-          nextDueDate,
-          isOverLimit,
-        };
       },
     }),
     {

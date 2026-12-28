@@ -18,7 +18,13 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import { useUdhaarStore, PartySortBy } from '@/store/useUdhaarStore';
+import {
+  useUdhaarStore,
+  PartySortBy,
+  Transaction,
+  Adjustment,
+  computePartyBalanceFromData,
+} from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN, todayIST, DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
@@ -36,7 +42,7 @@ export function DashboardClient() {
     addBook,
     parties,
     transactions,
-    getPartyBalance,
+    adjustments,
     addParty,
     hydrateFromServer,
     syncNow,
@@ -122,18 +128,58 @@ export function DashboardClient() {
     !syncWaitExpired;
 
   const partySummaries = useMemo(() => {
+    const today = todayIST();
+    const txsByParty = new Map<string, Transaction[]>();
+    for (const t of transactions) {
+      if (t.bookId !== activeBook.id || t.isVoid || t.archivedFromUi) continue;
+      let arr = txsByParty.get(t.partyId);
+      if (!arr) {
+        arr = [];
+        txsByParty.set(t.partyId, arr);
+      }
+      arr.push(t);
+    }
+
+    const adjByParty = new Map<string, Adjustment[]>();
+    for (const a of adjustments) {
+      if (a.bookId !== activeBook.id) continue;
+      let arr = adjByParty.get(a.partyId);
+      if (!arr) {
+        arr = [];
+        adjByParty.set(a.partyId, arr);
+      }
+      arr.push(a);
+    }
+
     return bookParties.map((p) => {
-      const balance = getPartyBalance(p.id);
-      const trust = computeTrustScore(p, transactions, balance);
-      const partyTxs = transactions.filter((t) => t.partyId === p.id && !t.isVoid && !t.archivedFromUi);
-      const latestTxDate = partyTxs.reduce(
-        (max, t) => (t.entryDate > max ? t.entryDate : max),
-        ''
+      const partyTxs = txsByParty.get(p.id) ?? [];
+      const partyAdjs = adjByParty.get(p.id) ?? [];
+      const balance = computePartyBalanceFromData(
+        p,
+        activeBook.defaultPolicy,
+        partyTxs,
+        partyAdjs,
+        today
       );
+      const trust = computeTrustScore(p, partyTxs, balance, today);
+      let latestTxDate = '';
+      for (const t of partyTxs) {
+        if (t.entryDate > latestTxDate) latestTxDate = t.entryDate;
+      }
       const latestActivity = latestTxDate || p.createdAt?.slice(0, 10) || '1970-01-01';
       return { party: p, balance, trust, latestActivity };
     });
-  }, [bookParties, getPartyBalance, transactions]);
+  }, [bookParties, activeBook.id, activeBook.defaultPolicy, transactions, adjustments]);
+
+  useEffect(() => {
+    const topIds = bookParties
+      .filter((p) => !p.isArchived && !p.isDeleted)
+      .slice(0, 8)
+      .map((p) => p.id);
+    for (const pid of topIds) {
+      router.prefetch(`/party/${pid}`);
+    }
+  }, [bookParties, router]);
 
   const totals = useMemo(() => {
     let milega = 0;

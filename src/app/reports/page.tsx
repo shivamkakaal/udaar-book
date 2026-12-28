@@ -8,8 +8,6 @@ import {
   Printer,
   FileSpreadsheet,
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import {
   formatRupees,
@@ -257,7 +255,11 @@ function ReportsContent() {
     );
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
+    const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+      import('jspdf'),
+      import('jspdf-autotable'),
+    ]);
     const formatRsAscii = (paise: number) =>
       `Rs. ${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 

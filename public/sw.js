@@ -1,4 +1,4 @@
-const CACHE_NAME = 'udhaarbook-v14';
+const CACHE_NAME = 'udhaarbook-v15';
 const APP_SHELL = ['/', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
 
 self.addEventListener('install', (event) => {
@@ -26,7 +26,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
-  // Immutable Next.js hashed assets: Cache-First for 0ms repeat loads
+  // Immutable Next.js hashed assets: Cache-First for instant repeat loads
   if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(
       caches.match(event.request).then((cached) => {
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // HTML navigations: race network with 350ms cached shell so mobile PWA opens fast, while updating cache in background
+  // HTML navigations: serve cached shell immediately (~5ms) while revalidating in background
   if (event.request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -58,16 +58,11 @@ self.addEventListener('fetch', (event) => {
           })
           .catch(() => null);
 
-        if (!cached) {
-          const netRes = await networkPromise;
-          return netRes || Response.error();
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
         }
-
-        const fastRace = await Promise.race([
-          networkPromise.then((res) => res || cached),
-          new Promise((resolve) => setTimeout(() => resolve(cached), 350)),
-        ]);
-        return fastRace;
+        return (await networkPromise) || Response.error();
       })()
     );
     return;

@@ -8,13 +8,17 @@ function isUuid(val: unknown): val is string {
   return typeof val === 'string' && UUID_REGEX.test(val);
 }
 
-function getAdminClient() {
+let cachedAdminClient: SupabaseClient | null = null;
+
+function getAdminClient(): SupabaseClient {
+  if (cachedAdminClient) return cachedAdminClient;
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) {
     throw new Error('Missing Supabase environment variables');
   }
-  return createClient(url, key);
+  cachedAdminClient = createClient(url, key);
+  return cachedAdminClient;
 }
 
 async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<string> {
@@ -87,9 +91,18 @@ export async function GET(req: Request) {
           .order('created_at', { ascending: false })
       : sb.from('transactions').select('*').order('created_at', { ascending: false });
 
+    const partiesQuery = light
+      ? sb
+          .from('parties')
+          .select(
+            'id,book_id,type,name,phone,address,tags,credit_limit_paise,interest_override,reminder_opt_out,is_archived,created_at'
+          )
+          .order('created_at', { ascending: true })
+      : sb.from('parties').select('*').order('created_at', { ascending: true });
+
     const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
-      sb.from('parties').select('*').order('created_at', { ascending: true }),
+      partiesQuery,
       txQuery,
       sb.from('adjustments').select('*').order('created_at', { ascending: false }),
       light
