@@ -295,6 +295,7 @@ export default function CashbookPage() {
             ))}
           </div>
         )}
+        <div className="h-28" aria-hidden="true" />
       </div>
 
       {/* Action Buttons above BottomNav */}

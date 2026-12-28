@@ -266,7 +266,7 @@ interface UdhaarState {
   pendingSyncCount: number;
   isModalOpen: boolean;
   autoSendMessage: boolean;
-  autoSendDefaultV4?: boolean;
+  autoSendDefaultV5?: boolean;
   messageChannel: MessageChannel;
   partySortBy: PartySortBy;
 
@@ -527,7 +527,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
       isModalOpen: false,
       autoSendMessage: true,
-      autoSendDefaultV4: true,
+      autoSendDefaultV5: true,
       messageChannel: 'whatsapp',
       partySortBy: 'recent',
 
@@ -542,7 +542,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             policy: activeBook.defaultPolicy,
             upiId: activeBook.upiId,
             reminderSchedule: activeBook.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE,
-            messageSettings: { autoSendMessage, messageChannel, v: 4 },
+            messageSettings: { autoSendMessage, messageChannel, v: 5 },
           });
         }
       },
@@ -890,7 +890,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             parties: finalParties,
             transactions: finalTransactions,
             adjustments,
-            ...(serverMessageSettings && serverMessageSettings.v === 4
+            ...(serverMessageSettings && serverMessageSettings.v === 5
               ? {
                   autoSendMessage: Boolean(serverMessageSettings.autoSendMessage),
                   messageChannel:
@@ -996,7 +996,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             messageSettings: {
               autoSendMessage: get().autoSendMessage,
               messageChannel: get().messageChannel,
-              v: 4,
+              v: 5,
             },
           },
           audit
@@ -1039,7 +1039,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               messageSettings: {
                 autoSendMessage: get().autoSendMessage,
                 messageChannel: get().messageChannel,
-                v: 4,
+                v: 5,
               },
             },
             audit
@@ -1754,7 +1754,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         purgedPartyIds: state.purgedPartyIds,
         purgedTxIds: state.purgedTxIds,
         autoSendMessage: state.autoSendMessage,
-        autoSendDefaultV4: true,
+        autoSendDefaultV5: true,
         messageChannel: state.messageChannel,
         partySortBy: state.partySortBy,
       }),
@@ -1786,15 +1786,15 @@ export const useUdhaarStore = create<UdhaarState>()(
           books: mergedBooks,
           parties: sanitizedParties,
           activeBookId: mergedActiveBookId,
-          autoSendMessage: persisted.autoSendDefaultV4
+          autoSendMessage: persisted.autoSendDefaultV5
             ? Boolean(persisted.autoSendMessage)
             : true,
-          messageChannel: persisted.autoSendDefaultV4
+          messageChannel: persisted.autoSendDefaultV5
             ? persisted.messageChannel === 'sms'
               ? 'sms'
               : 'whatsapp'
             : 'whatsapp',
-          autoSendDefaultV4: true,
+          autoSendDefaultV5: true,
           pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
         };
       },

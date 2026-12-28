@@ -403,6 +403,7 @@ function DefaultersContent() {
             })
           )}
         </div>
+        <div className="h-24" aria-hidden="true" />
       </div>
 
       <BottomNav />

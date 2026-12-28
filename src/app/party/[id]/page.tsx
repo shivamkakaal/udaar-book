@@ -1060,10 +1060,10 @@ function PartyLedgerContent() {
         </button>
       </div>
 
-      {/* Add Entry Modal (Ultra-Compact One-Screen Mobile Flow + Sticky Save above Keyboard) */}
+      {/* Add Entry Modal (Centered Compact One-Screen Mobile Flow + Sticky Save above Keyboard) */}
       {entryModal && (
-        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/50 p-2 sm:p-4">
-          <div className="w-full max-w-md max-h-[96dvh] flex flex-col overflow-hidden bg-white rounded-2xl shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2.5 sm:p-4">
+          <div className="w-full max-w-md max-h-[92dvh] flex flex-col overflow-hidden bg-white rounded-2xl shadow-xl">
             <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5 border-b border-slate-100 shrink-0">
               <h2
                 className={`text-sm font-extrabold ${
@@ -1885,10 +1885,20 @@ function PartyLedgerContent() {
             </div>
 
             <textarea
-              rows={Math.max(8, reminderDraft.split('\n').length + 2)}
+              ref={(el) => {
+                if (el) {
+                  el.style.height = 'auto';
+                  el.style.height = `${el.scrollHeight + 4}px`;
+                }
+              }}
+              rows={9}
               value={reminderDraft}
-              onChange={(e) => setReminderDraft(e.target.value)}
-              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm leading-relaxed"
+              onChange={(e) => {
+                setReminderDraft(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${e.target.scrollHeight + 4}px`;
+              }}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm leading-relaxed overflow-hidden resize-none"
             />
 
             {!party.phone?.replace(/\D/g, '') ? (
