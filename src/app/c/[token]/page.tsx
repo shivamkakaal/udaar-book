@@ -4,7 +4,7 @@ import { Suspense } from 'react';
 import { useParams } from 'next/navigation';
 import { IndianRupee, ShieldCheck, Calendar, Store } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
-import { formatRupees, formatDateIN, buildUpiDeepLink, resolveUpiId } from '@/lib/format';
+import { formatRupees, formatDateIN, buildUpiDeepLink, resolveUpiId, SHOP_DISPLAY_NAME } from '@/lib/format';
 
 function CustomerPublicViewContent() {
   const { token } = useParams<{ token: string }>();
@@ -33,7 +33,7 @@ function CustomerPublicViewContent() {
 
   const upiLink = buildUpiDeepLink({
     upiId: resolveUpiId(book.upiId),
-    shopName: book.shopName,
+    shopName: SHOP_DISPLAY_NAME,
     amountPaise: balance.totalDuePaise,
     note: `Udhaar - ${party.name}`,
   });
@@ -43,7 +43,7 @@ function CustomerPublicViewContent() {
       <header className="bg-teal-700 text-white px-4 pt-5 pb-6 rounded-b-2xl">
         <div className="flex items-center gap-2 text-teal-100 text-xs mb-1">
           <Store className="h-3.5 w-3.5" />
-          <span>{book.shopName}</span>
+          <span>{SHOP_DISPLAY_NAME}</span>
         </div>
         <h1 className="text-lg font-bold">Namaste {party.name} ji</h1>
         <p className="text-xs text-teal-100 mt-0.5">Aapka Udhaar Hisaab</p>

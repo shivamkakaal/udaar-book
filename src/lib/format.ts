@@ -66,34 +66,34 @@ export function buildEntryMessage(params: {
   if (language === 'english') {
     if (direction === 'got') {
       return isClear
-        ? `Hello ${partyName}, we have received ${amt}. Your account is now clear. Thank you!\n${paymentFooter}`
-        : `Hello ${partyName}, we have received ${amt}. Your remaining balance is ${bal}.\n${paymentFooter}`;
+        ? `Hello ${partyName}, we have received ${amt} at ${SHOP_DISPLAY_NAME}. Your account is now clear. Thank you!\n${paymentFooter}`
+        : `Hello ${partyName}, we have received ${amt} at ${SHOP_DISPLAY_NAME}. Your remaining balance is ${bal}.\n${paymentFooter}`;
     }
     return isClear
-      ? `Your account is now clear. Thank you!\n${paymentFooter}`
-      : `Hello ${partyName}, an entry of ${amt} has been added to your account. Your total pending balance is ${bal}.\n${paymentFooter}`;
+      ? `Your ${SHOP_DISPLAY_NAME} account is now clear. Thank you!\n${paymentFooter}`
+      : `Hello ${partyName}, an entry of ${amt} has been added to your ${SHOP_DISPLAY_NAME} account. Your total pending balance is ${bal}.\n${paymentFooter}`;
   }
 
   if (language === 'hindi') {
     if (direction === 'got') {
       return isClear
-        ? `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। आपका खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`
-        : `नमस्ते ${partyName} जी, आपके ${amt} मिल गए हैं। अब आपका बाकी बैलेंस ${bal} है।\n${paymentFooter}`;
+        ? `नमस्ते ${partyName} जी, ${SHOP_DISPLAY_NAME} में आपके ${amt} मिल गए हैं। आपका खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`
+        : `नमस्ते ${partyName} जी, ${SHOP_DISPLAY_NAME} में आपके ${amt} मिल गए हैं। अब आपका बाकी बैलेंस ${bal} है।\n${paymentFooter}`;
     }
     return isClear
-      ? `आपका खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`
-      : `नमस्ते ${partyName} जी, आपके खाते में ${amt} की एंट्री हुई है। अब आपका कुल बाकी बैलेंस ${bal} है।\n${paymentFooter}`;
+      ? `आपका ${SHOP_DISPLAY_NAME} खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`
+      : `नमस्ते ${partyName} जी, आपके ${SHOP_DISPLAY_NAME} खाते में ${amt} की एंट्री हुई है। अब आपका कुल बाकी बैलेंस ${bal} है।\n${paymentFooter}`;
   }
 
   // Default: hinglish
   if (direction === 'got') {
     return isClear
-      ? `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Aapka khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`
-      : `Namaste ${partyName} ji, aapke ${amt} mil gaye hain. Ab aapka baaki balance ${bal} hai.\n${paymentFooter}`;
+      ? `Namaste ${partyName} ji, ${SHOP_DISPLAY_NAME} mein aapke ${amt} mil gaye hain. Aapka khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`
+      : `Namaste ${partyName} ji, ${SHOP_DISPLAY_NAME} mein aapke ${amt} mil gaye hain. Ab aapka baaki balance ${bal} hai.\n${paymentFooter}`;
   }
   return isClear
-    ? `Aapka khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`
-    : `Namaste ${partyName} ji, aapke khate mein ${amt} ki entry hui hai. Ab aapka kul baaki balance ${bal} hai.\n${paymentFooter}`;
+    ? `Aapka ${SHOP_DISPLAY_NAME} khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`
+    : `Namaste ${partyName} ji, aapke ${SHOP_DISPLAY_NAME} khate mein ${amt} ki entry hui hai. Ab aapka kul baaki balance ${bal} hai.\n${paymentFooter}`;
 }
 
 export function buildReminderMessage(params: {
@@ -107,18 +107,18 @@ export function buildReminderMessage(params: {
   const paymentFooter = buildPaymentFooter(upiId);
 
   if (balancePaise <= 0) {
-    if (language === 'english') return `Your account is now clear. Thank you!\n${paymentFooter}`;
-    if (language === 'hindi') return `आपका खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`;
-    return `Aapka khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`;
+    if (language === 'english') return `Your ${SHOP_DISPLAY_NAME} account is now clear. Thank you!\n${paymentFooter}`;
+    if (language === 'hindi') return `आपका ${SHOP_DISPLAY_NAME} खाता क्लियर हो गया है। धन्यवाद!\n${paymentFooter}`;
+    return `Aapka ${SHOP_DISPLAY_NAME} khata clear ho gaya hai. Dhanyavaad!\n${paymentFooter}`;
   }
 
   if (language === 'english') {
-    return `Hello ${partyName}, you have a pending balance of ${bal}. Please pay soon.\n${paymentFooter}`;
+    return `Hello ${partyName}, you have a pending balance of ${bal} at ${SHOP_DISPLAY_NAME}. Please pay soon.\n${paymentFooter}`;
   }
   if (language === 'hindi') {
-    return `नमस्ते ${partyName} जी, आपके खाते में ${bal} बाकी है। कृपया जल्द भुगतान कर दें।\n${paymentFooter}`;
+    return `नमस्ते ${partyName} जी, आपके ${SHOP_DISPLAY_NAME} खाते में ${bal} बाकी है। कृपया जल्द भुगतान कर दें।\n${paymentFooter}`;
   }
-  return `Namaste ${partyName} ji, aapke khate mein ${bal} baaki hai. Kripya jald payment kar dein.\n${paymentFooter}`;
+  return `Namaste ${partyName} ji, aapke ${SHOP_DISPLAY_NAME} khate mein ${bal} baaki hai. Kripya jald payment kar dein.\n${paymentFooter}`;
 }
 
 export function buildWhatsAppReceiptText(params: {

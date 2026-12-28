@@ -27,6 +27,8 @@ describe('Message payment footer & promise date validation', () => {
         for (const line of requiredLines) {
           expect(msg).toContain(line);
         }
+        expect(msg).toContain('Kathua Fresh');
+        expect(msg).not.toContain('Premium General Store');
       }
     }
   });
@@ -41,6 +43,8 @@ describe('Message payment footer & promise date validation', () => {
       for (const line of requiredLines) {
         expect(msg).toContain(line);
       }
+      expect(msg).toContain('Kathua Fresh');
+      expect(msg).not.toContain('Premium General Store');
     }
     const receipt = buildWhatsAppReceiptText({
       customerName: 'Ramesh',

@@ -36,6 +36,7 @@ import {
   todayIST,
   buildEntryMessage,
   buildReminderMessage,
+  buildPaymentFooter,
   buildWhatsAppUrl,
   buildSmsUrl,
   buildUpiDeepLink,
@@ -2014,7 +2015,7 @@ function PartyLedgerContent() {
                   <button
                     type="button"
                     onClick={async () => {
-                      const shareText = `Namaste ${party.name} ji, ${SHOP_DISPLAY_NAME} par payment ke liye UPI ID: ${effectiveUpiId}${qrAmountPaise > 0 ? ` | Amount: ${formatRupees(qrAmountPaise)}` : ''}. ${MESSAGE_FOOTER}`;
+                      const shareText = `Namaste ${party.name} ji, ${SHOP_DISPLAY_NAME} par payment bhejne ke liye:${qrAmountPaise > 0 ? ` Amount: ${formatRupees(qrAmountPaise)}` : ''}\n${buildPaymentFooter(effectiveUpiId)}`;
                       logReminder(book.id, party.id, party.name, 'whatsapp', 'share');
                       if (navigator.share) {
                         try {
