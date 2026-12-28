@@ -1,5 +1,5 @@
-const CACHE_NAME = 'udhaarbook-v13';
-const APP_SHELL = ['/', '/manifest.json', '/logo.jpg'];
+const CACHE_NAME = 'udhaarbook-v14';
+const APP_SHELL = ['/', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -26,57 +26,65 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
-  // For navigations / app pages: always fetch fresh deploy first; only fall back to cache if offline or after 6s timeout
-  if (event.request.mode === 'navigate') {
+  // Immutable Next.js hashed assets: Cache-First for 0ms repeat loads
+  if (url.pathname.startsWith('/_next/static/')) {
     event.respondWith(
-      new Promise((resolve) => {
-        let settled = false;
-        const timer = setTimeout(async () => {
-          if (settled) return;
-          const cached = (await caches.match(event.request)) || (await caches.match('/'));
-          if (cached) {
-            settled = true;
-            resolve(cached);
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
-        }, 6000);
-
-        fetch(event.request, { cache: 'no-store' })
-          .then((res) => {
-            clearTimeout(timer);
-            if (res.ok) {
-              const clone = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            }
-            if (!settled) {
-              settled = true;
-              resolve(res);
-            }
-          })
-          .catch(async () => {
-            clearTimeout(timer);
-            if (!settled) {
-              settled = true;
-              const cached = (await caches.match(event.request)) || (await caches.match('/'));
-              resolve(cached || Response.error());
-            }
-          });
+          return res;
+        });
       })
     );
     return;
   }
 
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+  // HTML navigations: race network with 350ms cached shell so mobile PWA opens fast, while updating cache in background
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      (async () => {
+        const cached = (await caches.match(event.request)) || (await caches.match('/'));
+        const networkPromise = fetch(event.request)
+          .then((res) => {
+            if (res.ok) {
+              const clone = res.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+            }
+            return res;
+          })
+          .catch(() => null);
+
+        if (!cached) {
+          const netRes = await networkPromise;
+          return netRes || Response.error();
         }
-        return res;
-      })
-      .catch(async () => {
-        const cached = await caches.match(event.request);
-        return cached || Response.error();
-      })
+
+        const fastRace = await Promise.race([
+          networkPromise.then((res) => res || cached),
+          new Promise((resolve) => setTimeout(() => resolve(cached), 350)),
+        ]);
+        return fastRace;
+      })()
+    );
+    return;
+  }
+
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      const fetchPromise = fetch(event.request)
+        .then((res) => {
+          if (res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return res;
+        })
+        .catch(() => cached || Response.error());
+      return cached || fetchPromise;
+    })
   );
 });

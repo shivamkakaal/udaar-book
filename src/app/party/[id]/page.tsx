@@ -163,6 +163,28 @@ function PartyLedgerContent() {
       });
     }
     hydrateFromServer();
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.onLine &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ) {
+      fetch(`/api/sync?partyBills=${encodeURIComponent(id)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((res) => {
+          const bills = Array.isArray(res?.bills)
+            ? (res.bills as Array<{ id: string; bill_photo_path: string }>)
+            : [];
+          if (bills.length === 0) return;
+          const map = new Map(bills.map((b) => [String(b.id), String(b.bill_photo_path)]));
+          useUdhaarStore.setState((s) => ({
+            transactions: s.transactions.map((t) => {
+              const fetched = map.get(t.id);
+              return fetched && !t.billPhotoUrl ? { ...t, billPhotoUrl: fetched } : t;
+            }),
+          }));
+        })
+        .catch(() => {});
+    }
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'connected' });
       hydrateFromServer();
@@ -174,7 +196,7 @@ function PartyLedgerContent() {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
-  }, [hydrateFromServer]);
+  }, [hydrateFromServer, id]);
 
   const balance = useMemo(
     () => (party ? getPartyBalance(party.id) : null),

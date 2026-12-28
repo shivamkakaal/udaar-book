@@ -111,9 +111,11 @@ export function DashboardClient() {
     [parties, activeBook.id]
   );
 
-  // Wait up to 8.5s (just past the 8s sync timeout) for initial online server sync so stale/₹0 data never flashes before fresh totals arrive
+  // Show cached parties immediately when available so entries take 0s to open;
+  // only wait for initial sync when local cache is empty (prevents ₹0 flash on fresh devices).
   const showInitialLoading =
-    (!isHydrated || (parties.length === 0 && syncStatus === 'syncing')) &&
+    bookParties.length === 0 &&
+    (!isHydrated || syncStatus === 'syncing') &&
     syncStatus !== 'offline' &&
     !syncWaitExpired;
 

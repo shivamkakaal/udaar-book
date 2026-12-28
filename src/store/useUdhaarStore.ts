@@ -839,7 +839,7 @@ export const useUdhaarStore = create<UdhaarState>()(
                 interestFreeTill: String(t.interest_free_till ?? t.entry_date),
                 policySnapshot: (t.policy_snapshot as InterestPolicySnapshot) ?? DEFAULT_POLICY,
                 note: t.note ? String(t.note) : undefined,
-                billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : undefined,
+                billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : prev?.billPhotoUrl,
                 voiceNoteUrl: prev?.voiceNoteUrl,
                 paymentMode: mode ?? prev?.paymentMode,
                 isOpeningBalance: Boolean(t.is_opening_balance),

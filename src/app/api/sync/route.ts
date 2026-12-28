@@ -51,6 +51,20 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const light = searchParams.get('light') === '1';
     const auditOnly = searchParams.get('audit') === '1';
+    const partyBillsId = searchParams.get('partyBills');
+
+    if (partyBillsId && isUuid(partyBillsId)) {
+      const { data: billRows, error } = await sb
+        .from('transactions')
+        .select('id,bill_photo_path')
+        .eq('party_id', partyBillsId)
+        .not('bill_photo_path', 'is', null);
+      if (error) throw error;
+      return NextResponse.json(
+        { bills: billRows ?? [] },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
 
     if (auditOnly) {
       const { data: books } = await sb.from('books').select('id').order('created_at', { ascending: true }).limit(1);
@@ -63,10 +77,20 @@ export async function GET(req: Request) {
       return NextResponse.json({ books: books ?? [], auditLogs: auditLogs ?? [] });
     }
 
+    const txQuery = light
+      ? sb
+          .from('transactions')
+          .select(
+            'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at,updated_at'
+          )
+          .or('void_reason.is.null,void_reason.neq.PURGED_FROM_UI')
+          .order('created_at', { ascending: false })
+      : sb.from('transactions').select('*').order('created_at', { ascending: false });
+
     const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
       sb.from('parties').select('*').order('created_at', { ascending: true }),
-      sb.from('transactions').select('*').order('created_at', { ascending: false }),
+      txQuery,
       sb.from('adjustments').select('*').order('created_at', { ascending: false }),
       light
         ? Promise.resolve({ data: [], error: null })
