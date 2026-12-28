@@ -575,12 +575,30 @@ function writeOfflineQueue(queue: QueuedSyncItem[]) {
 
 function normalizeAndCoalesceQueue(
   queue: QueuedSyncItem[],
-  importedTxIds?: Set<string>
+  importedTxIds?: Set<string>,
+  purgedPartyIds?: Set<string>,
+  purgedTxIds?: Set<string>
 ): QueuedSyncItem[] {
   if (queue.length === 0) return [];
+  const filtered = queue.filter((item) => {
+    if (!item.payload || typeof item.payload !== 'object') return true;
+    const p = item.payload as Record<string, unknown>;
+    if (item.type === 'ADD_PARTY' && purgedPartyIds?.has(String(p.id ?? ''))) {
+      return false;
+    }
+    if (item.type === 'ADD_TRANSACTION') {
+      const txId = String(p.id ?? '');
+      const partyId = String(p.partyId ?? '');
+      if (purgedTxIds?.has(txId) || purgedPartyIds?.has(partyId) || !(Number(p.amountPaise) > 0)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   const normalized =
     importedTxIds && importedTxIds.size > 0
-      ? queue.map((item) => {
+      ? filtered.map((item) => {
           if (item.type === 'ADD_TRANSACTION' && item.payload && typeof item.payload === 'object') {
             const tx = item.payload as Transaction;
             if (importedTxIds.has(tx.id)) {
@@ -601,7 +619,7 @@ function normalizeAndCoalesceQueue(
           }
           return item;
         })
-      : queue;
+      : filtered;
   return coalesceSyncQueue(normalized, 200, 250);
 }
 
@@ -615,7 +633,7 @@ function scheduleSyncRetry() {
     clearRetryTimer(true);
     return;
   }
-  if (retryTimer || retryAttempt >= 6) return;
+  if (retryTimer || retryAttempt >= 20) return;
   const delay = getRetryDelayMs(retryAttempt);
   retryAttempt += 1;
   retryTimer = setTimeout(() => {
@@ -801,8 +819,10 @@ export async function flushOfflineQueue(
   if (typeof window === 'undefined') return { remaining: 0, lastError: null };
   const storeSnap = useUdhaarStore.getState();
   const importedIds = detectImportedTxIds(storeSnap.transactions, storeSnap.auditLogs);
+  const purgedPartySet = new Set(storeSnap.purgedPartyIds);
+  const purgedTxSet = new Set(storeSnap.purgedTxIds);
   const rawQueue = readOfflineQueue();
-  const queue = normalizeAndCoalesceQueue(rawQueue, importedIds);
+  const queue = normalizeAndCoalesceQueue(rawQueue, importedIds, purgedPartySet, purgedTxSet);
   if (queue.length !== rawQueue.length || importedIds.size > 0) {
     writeOfflineQueue(queue);
   }
@@ -937,7 +957,9 @@ export const useUdhaarStore = create<UdhaarState>()(
         const rawPreQueue = readOfflineQueue();
         if (rawPreQueue.length > 0) {
           const importedIds = detectImportedTxIds(get().transactions, get().auditLogs);
-          const compacted = normalizeAndCoalesceQueue(rawPreQueue, importedIds);
+          const purgedPSet = new Set(get().purgedPartyIds);
+          const purgedTSet = new Set(get().purgedTxIds);
+          const compacted = normalizeAndCoalesceQueue(rawPreQueue, importedIds, purgedPSet, purgedTSet);
           if (compacted.length !== rawPreQueue.length || importedIds.size > 0) {
             writeOfflineQueue(compacted);
           }
@@ -983,10 +1005,13 @@ export const useUdhaarStore = create<UdhaarState>()(
             return;
           }
 
-          const fetchTimer = setTimeout(() => controller.abort(), 15000);
+          const fetchTimer = setTimeout(() => controller.abort(), 20000);
           let res: Response;
           try {
-            res = await fetch('/api/sync?light=1', { signal: controller.signal, cache: 'no-store' });
+            res = await fetch('/api/sync?light=1&txLimit=1500', {
+              signal: controller.signal,
+              cache: 'no-store',
+            });
           } finally {
             clearTimeout(fetchTimer);
           }
@@ -1021,13 +1046,46 @@ export const useUdhaarStore = create<UdhaarState>()(
             return;
           }
 
+          // Fetch ALL remaining server transaction pages so PostgREST 1000-row limit
+          // never truncates data or causes false "missing" sync regeneration on reload.
+          let allServerTxs: Record<string, unknown>[] = Array.isArray(data.transactions)
+            ? [...(data.transactions as Record<string, unknown>[])]
+            : [];
+          if (data.hasMoreTransactions && typeof data.totalTransactions === 'number') {
+            const totalTxs = Number(data.totalTransactions);
+            const pageOffsets: number[] = [];
+            for (let off = allServerTxs.length; off < totalTxs; off += 1500) {
+              pageOffsets.push(off);
+            }
+            if (pageOffsets.length > 0) {
+              const extraPages = await Promise.all(
+                pageOffsets.map(async (off) => {
+                  const r = await fetch(`/api/sync?txOnly=1&txOffset=${off}&txLimit=1500`, {
+                    signal: controller.signal,
+                    cache: 'no-store',
+                  });
+                  if (!r.ok) {
+                    throw new Error(`Sync pagination failed (${r.status})`);
+                  }
+                  const pageJson = await r.json();
+                  return Array.isArray(pageJson?.transactions)
+                    ? (pageJson.transactions as Record<string, unknown>[])
+                    : [];
+                })
+              );
+              if (myEpoch !== syncEpoch) return;
+              allServerTxs = allServerTxs.concat(...extraPages);
+            }
+          }
+          data.transactions = allServerTxs;
+
           const primaryBookId = String(data.books[0].id);
 
           const serverPartyIds = new Set<string>(
             (data.parties ?? []).map((p: Record<string, unknown>) => String(p.id))
           );
           const serverTxIds = new Set<string>(
-            (data.transactions ?? []).map((t: Record<string, unknown>) => String(t.id))
+            allServerTxs.map((t: Record<string, unknown>) => String(t.id))
           );
           const purgedPartySet = new Set<string>(get().purgedPartyIds);
           const purgedTxSet = new Set<string>(get().purgedTxIds);
@@ -1048,7 +1106,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               return p;
             });
           const remappedLocalTxs: Transaction[] = localTransactions
-            .filter((t) => !purgedTxSet.has(t.id))
+            .filter((t) => !purgedTxSet.has(t.id) && Number(t.amountPaise) > 0)
             .map((t) => {
               const newPartyId = partyIdRemap.get(t.partyId) ?? t.partyId;
               const newId = isUuid(t.id) ? t.id : makeUuid();
@@ -1099,9 +1157,17 @@ export const useUdhaarStore = create<UdhaarState>()(
             }
           }
 
+          const validReconcilePartyIds = new Set<string>([
+            ...serverPartyIds,
+            ...uploadedParties.map((p) => p.id),
+          ]);
           const uploadedTxs: Transaction[] = [];
           const missingTxs = remappedLocalTxs.filter(
-            (tx) => !serverTxIds.has(tx.id) && !purgedTxSet.has(tx.id) && !purgedPartySet.has(tx.partyId)
+            (tx) =>
+              !serverTxIds.has(tx.id) &&
+              !purgedTxSet.has(tx.id) &&
+              !purgedPartySet.has(tx.partyId) &&
+              validReconcilePartyIds.has(tx.partyId)
           );
           if (missingTxs.length > 0 && !reconcileError) {
             for (let i = 0; i < missingTxs.length; i += 250) {
@@ -2442,15 +2508,23 @@ export const useUdhaarStore = create<UdhaarState>()(
         const persistedTxs = Array.isArray(persisted.transactions)
           ? markImportedTransactions(persisted.transactions, persistedAuditLogs)
           : currentState.transactions;
-        const initialQueueCount =
+        const persistedPurgedParties = new Set(
+          Array.isArray(persisted.purgedPartyIds) ? persisted.purgedPartyIds : []
+        );
+        const persistedPurgedTxs = new Set(
+          Array.isArray(persisted.purgedTxIds) ? persisted.purgedTxIds : []
+        );
+        const coalescedInitQueue =
           typeof window !== 'undefined'
-            ? countSyncOperations(
-                normalizeAndCoalesceQueue(
-                  readOfflineQueue(),
-                  detectImportedTxIds(persistedTxs, persistedAuditLogs)
-                )
+            ? normalizeAndCoalesceQueue(
+                readOfflineQueue(),
+                detectImportedTxIds(persistedTxs, persistedAuditLogs),
+                persistedPurgedParties,
+                persistedPurgedTxs
               )
-            : 0;
+            : [];
+        const initialQueueCount =
+          typeof window !== 'undefined' ? countSyncOperations(coalescedInitQueue) : 0;
         return {
           ...currentState,
           ...persisted,

@@ -80,4 +80,17 @@ describe('Sync queue coalescing, batching, backoff & imported entry detection', 
     expect(getRetryDelayMs(4)).toBe(30000);
     expect(getRetryDelayMs(10)).toBe(30000);
   });
+
+  it('deduplicates repeated transaction IDs in queue so Postgres upsert never hits duplicate row error', () => {
+    const queue: QueuedSyncItem[] = [
+      { type: 'ADD_TRANSACTION', payload: { id: 'tx-dup', bookId: 'b1', amountPaise: 100 } },
+      { type: 'ADD_TRANSACTION', payload: { id: 'tx-dup', bookId: 'b1', amountPaise: 200 } },
+      { type: 'ADD_TRANSACTION', payload: { id: 'tx-uniq', bookId: 'b1', amountPaise: 300 } },
+    ];
+    const coalesced = coalesceSyncQueue(queue, 200, 250);
+    expect(coalesced).toHaveLength(1);
+    const txs = (coalesced[0].payload as { transactions: Array<{ id: string; amountPaise: number }> }).transactions;
+    expect(txs).toHaveLength(2);
+    expect(txs.find((t) => t.id === 'tx-dup')?.amountPaise).toBe(200);
+  });
 });

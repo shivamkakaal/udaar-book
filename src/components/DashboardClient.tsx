@@ -67,15 +67,25 @@ export function DashboardClient() {
     const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 8500);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
-      hydrateFromServer(true);
+      useUdhaarStore.getState().syncNow();
     };
     const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        const st = useUdhaarStore.getState();
+        if (st.pendingSyncCount > 0 || st.syncStatus === 'error') {
+          st.syncNow();
+        }
+      }
+    };
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       clearTimeout(fallbackTimer);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [hydrateFromServer]);
 
@@ -359,6 +369,8 @@ export function DashboardClient() {
       ? 'Synced ✓'
       : lastSyncAt
       ? `Synced ${lastSyncAt}`
+      : isHydrated
+      ? 'Synced'
       : 'Online';
 
   return (
@@ -377,8 +389,11 @@ export function DashboardClient() {
                 <span className="text-sm font-extrabold tracking-tight text-slate-900 shrink-0">
                   Udhaar<span className="text-emerald-600">Book</span>
                 </span>
-                <span
-                  className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold whitespace-nowrap shrink-0 ${
+                <button
+                  type="button"
+                  onClick={() => syncNow()}
+                  title="Sync Now"
+                  className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                     syncStatus === 'offline' || pendingSyncCount > 0
                       ? 'bg-amber-50 text-amber-800 border border-amber-200'
                       : syncStatus === 'error'
@@ -392,7 +407,7 @@ export function DashboardClient() {
                     <Wifi className="h-2.5 w-2.5 shrink-0" />
                   )}
                   <span>{syncChipLabel}</span>
-                </span>
+                </button>
               </div>
 
               <div className="flex items-center gap-1 shrink-0">

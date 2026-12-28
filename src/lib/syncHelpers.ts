@@ -56,14 +56,20 @@ export function coalesceSyncQueue(
   const flushBatchGroup = () => {
     if (pendingParties.length === 0 && pendingTxs.length === 0) return;
 
-    // Group by bookId cleanly while uploading parties BEFORE transactions (FK safety)
-    const partiesByBook = new Map<string, Record<string, unknown>[]>();
+    // Group by bookId cleanly while deduplicating by id (latest wins) & uploading parties BEFORE transactions (FK safety)
+    const partiesByBook = new Map<string, Map<string, Record<string, unknown>>>();
     for (const p of pendingParties) {
-      const list = partiesByBook.get(p.bookId) ?? [];
-      list.push(p.data);
-      partiesByBook.set(p.bookId, list);
+      const id = String(p.data.id ?? '');
+      const map = partiesByBook.get(p.bookId) ?? new Map<string, Record<string, unknown>>();
+      if (id) {
+        map.set(id, p.data);
+      } else {
+        map.set(`__anon_${map.size}`, p.data);
+      }
+      partiesByBook.set(p.bookId, map);
     }
-    for (const [bookId, list] of partiesByBook.entries()) {
+    for (const [bookId, map] of partiesByBook.entries()) {
+      const list = Array.from(map.values());
       for (let i = 0; i < list.length; i += partyChunkSize) {
         result.push({
           type: 'BATCH_SYNC',
@@ -76,13 +82,19 @@ export function coalesceSyncQueue(
       }
     }
 
-    const txsByBook = new Map<string, Record<string, unknown>[]>();
+    const txsByBook = new Map<string, Map<string, Record<string, unknown>>>();
     for (const t of pendingTxs) {
-      const list = txsByBook.get(t.bookId) ?? [];
-      list.push(t.data);
-      txsByBook.set(t.bookId, list);
+      const id = String(t.data.id ?? '');
+      const map = txsByBook.get(t.bookId) ?? new Map<string, Record<string, unknown>>();
+      if (id) {
+        map.set(id, t.data);
+      } else {
+        map.set(`__anon_${map.size}`, t.data);
+      }
+      txsByBook.set(t.bookId, map);
     }
-    for (const [bookId, list] of txsByBook.entries()) {
+    for (const [bookId, map] of txsByBook.entries()) {
+      const list = Array.from(map.values());
       for (let i = 0; i < list.length; i += txChunkSize) {
         result.push({
           type: 'BATCH_SYNC',
@@ -190,7 +202,7 @@ export function detectImportedTxIds(
     const txMs = Date.parse(tx.createdAt);
     if (!Number.isFinite(txMs)) continue;
     for (const aMs of auditTimes) {
-      if (txMs >= aMs - 5000 && txMs <= aMs + 20000) {
+      if (txMs >= aMs - 30000 && txMs <= aMs + 30000) {
         importedIds.add(tx.id);
         break;
       }
@@ -198,7 +210,7 @@ export function detectImportedTxIds(
   }
 
   // Fallback burst detection (even if audit logs aren't present yet):
-  // >= 5 non-opening entries created within a 3s window where >= 1 entry is backdated.
+  // >= 5 non-opening entries created within a 2.5s step burst where >= 1 entry is backdated.
   const sorted = [...transactions]
     .filter((t) => !t.isOpeningBalance && !importedIds.has(t.id))
     .map((t) => ({ t, ms: Date.parse(t.createdAt) }))
@@ -208,7 +220,7 @@ export function detectImportedTxIds(
   let start = 0;
   while (start < sorted.length) {
     let end = start;
-    while (end + 1 < sorted.length && sorted[end + 1].ms - sorted[end].ms <= 1500) {
+    while (end + 1 < sorted.length && sorted[end + 1].ms - sorted[end].ms <= 2500) {
       end += 1;
     }
     const count = end - start + 1;

@@ -49,13 +49,31 @@ async function resolveBookId(sb: SupabaseClient, rawBookId?: string): Promise<st
   return inserted.id;
 }
 
+async function fetchAllPaginated(
+  fetchPage: (from: number, to: number) => Promise<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>
+): Promise<Record<string, unknown>[]> {
+  const PAGE_SIZE = 1000;
+  const all: Record<string, unknown>[] = [];
+  for (let from = 0; from < 50_000; from += PAGE_SIZE) {
+    const { data, error } = await fetchPage(from, from + PAGE_SIZE - 1);
+    if (error) throw error;
+    const rows = data ?? [];
+    all.push(...rows);
+    if (rows.length < PAGE_SIZE) break;
+  }
+  return all;
+}
+
 export async function GET(req: Request) {
   try {
     const sb = getAdminClient();
     const { searchParams } = new URL(req.url);
     const light = searchParams.get('light') === '1';
+    const txOnly = searchParams.get('txOnly') === '1';
     const auditOnly = searchParams.get('audit') === '1';
     const partyBillsId = searchParams.get('partyBills');
+    const txOffset = Math.max(0, Number(searchParams.get('txOffset') ?? '0') || 0);
+    const txLimit = Math.min(2000, Math.max(100, Number(searchParams.get('txLimit') ?? '1500') || 1500));
 
     if (partyBillsId && isUuid(partyBillsId)) {
       const { data: billRows, error } = await sb
@@ -81,38 +99,80 @@ export async function GET(req: Request) {
       return NextResponse.json({ books: books ?? [], auditLogs: auditLogs ?? [] });
     }
 
-    const txQuery = light
-      ? sb
+    const fetchTxSlice = async (offset: number, limit: number) => {
+      const cols = light || txOnly
+        ? 'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at,updated_at'
+        : '*';
+      // Fetch up to `limit` in PostgREST 1000-row pages cleanly so 1,000-row cap never truncates data
+      const rows: Record<string, unknown>[] = [];
+      let totalCount = 0;
+      for (let sub = 0; sub < limit; sub += 1000) {
+        const from = offset + sub;
+        const to = offset + Math.min(limit, sub + 1000) - 1;
+        const q = sb
           .from('transactions')
-          .select(
-            'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at,updated_at'
-          )
-          .or('void_reason.is.null,void_reason.neq.PURGED_FROM_UI')
+          .select(cols, sub === 0 ? { count: 'exact' } : undefined)
           .order('created_at', { ascending: false })
-      : sb.from('transactions').select('*').order('created_at', { ascending: false });
+          .range(from, to);
+        const finalQ = light || txOnly ? q.or('void_reason.is.null,void_reason.neq.PURGED_FROM_UI') : q;
+        const { data, error, count } = await finalQ;
+        if (error) throw error;
+        if (sub === 0 && typeof count === 'number') totalCount = count;
+        const batch = (data as unknown as Record<string, unknown>[] | null) ?? [];
+        rows.push(...batch);
+        if (batch.length < to - from + 1) break;
+      }
+      const effectiveTotal = totalCount || offset + rows.length;
+      return {
+        rows,
+        totalTransactions: effectiveTotal,
+        nextTxOffset: offset + rows.length,
+        hasMoreTransactions: offset + rows.length < effectiveTotal,
+      };
+    };
 
-    const partiesQuery = light
-      ? sb
-          .from('parties')
-          .select(
-            'id,book_id,type,name,phone,address,tags,credit_limit_paise,interest_override,reminder_opt_out,is_archived,created_at'
-          )
-          .order('created_at', { ascending: true })
-      : sb.from('parties').select('*').order('created_at', { ascending: true });
+    if (txOnly) {
+      const txSlice = await fetchTxSlice(txOffset, txLimit);
+      return NextResponse.json(
+        {
+          transactions: txSlice.rows,
+          totalTransactions: txSlice.totalTransactions,
+          nextTxOffset: txSlice.nextTxOffset,
+          hasMoreTransactions: txSlice.hasMoreTransactions,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
 
-    const [booksRes, partiesRes, txRes, adjRes, auditRes] = await Promise.all([
+    const partyCols = light
+      ? 'id,book_id,type,name,phone,address,tags,credit_limit_paise,interest_override,reminder_opt_out,is_archived,created_at'
+      : '*';
+
+    const [booksRes, allParties, txSlice, allAdjustments, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
-      partiesQuery,
-      txQuery,
-      sb.from('adjustments').select('*').order('created_at', { ascending: false }),
+      fetchAllPaginated(async (from, to) => {
+        const res = await sb
+          .from('parties')
+          .select(partyCols)
+          .order('created_at', { ascending: true })
+          .range(from, to);
+        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+      }),
+      fetchTxSlice(0, txLimit),
+      fetchAllPaginated(async (from, to) => {
+        const res = await sb
+          .from('adjustments')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .range(from, to);
+        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+      }),
       light
         ? Promise.resolve({ data: [], error: null })
         : sb.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(80),
     ]);
 
     if (booksRes.error) throw booksRes.error;
-    if (partiesRes.error) throw partiesRes.error;
-    if (txRes.error) throw txRes.error;
 
     let books = booksRes.data ?? [];
     if (books.length === 0) {
@@ -135,9 +195,12 @@ export async function GET(req: Request) {
           ...b,
           upi_id: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
         })),
-        parties: partiesRes.data ?? [],
-        transactions: txRes.data ?? [],
-        adjustments: adjRes.data ?? [],
+        parties: allParties,
+        transactions: txSlice.rows,
+        totalTransactions: txSlice.totalTransactions,
+        nextTxOffset: txSlice.nextTxOffset,
+        hasMoreTransactions: txSlice.hasMoreTransactions,
+        adjustments: allAdjustments,
         auditLogs: auditRes.data ?? [],
       },
       { headers: { 'Cache-Control': 'no-store' } }
@@ -222,16 +285,63 @@ function buildTxDbRow(t: Record<string, unknown>, bookId: string, forceImported 
   };
 }
 
+function dedupeRowsById<T extends { id?: unknown }>(rows: T[]): T[] {
+  const byId = new Map<string, T>();
+  const anon: T[] = [];
+  for (const r of rows) {
+    if (isUuid(r.id)) {
+      byId.set(r.id, r);
+    } else {
+      anon.push(r);
+    }
+  }
+  return [...byId.values(), ...anon];
+}
+
+function isRowConstraintError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '23503' || err.code === '23514' || err.code === '22P02' || err.code === '23502') {
+    return true;
+  }
+  const m = (err.message || '').toLowerCase();
+  return (
+    m.includes('foreign key') ||
+    m.includes('violates check') ||
+    m.includes('invalid input syntax') ||
+    m.includes('null value')
+  );
+}
+
 async function upsertPartiesInChunks(
   sb: SupabaseClient,
   parties: Record<string, unknown>[],
   bookId: string
 ) {
-  for (let i = 0; i < parties.length; i += 200) {
-    const chunk = parties.slice(i, i + 200).map((p) => buildPartyDbRow(p, bookId));
+  const mapped = dedupeRowsById(parties.map((p) => buildPartyDbRow(p, bookId)));
+  for (let i = 0; i < mapped.length; i += 200) {
+    const chunk = mapped.slice(i, i + 200);
     const { error } = await sb.from('parties').upsert(chunk, { onConflict: 'id' });
     if (error) throw error;
   }
+}
+
+async function upsertTxBatchSafe(
+  sb: SupabaseClient,
+  chunk: ReturnType<typeof buildTxDbRow>[]
+): Promise<void> {
+  if (chunk.length === 0) return;
+  const { error } = await sb.from('transactions').upsert(chunk, { onConflict: 'id' });
+  if (!error) return;
+  if (!isRowConstraintError(error)) {
+    throw error;
+  }
+  // Isolate and skip only single orphaned-FK or constraint-failing row so valid rows never stall
+  if (chunk.length === 1) {
+    return;
+  }
+  const mid = Math.floor(chunk.length / 2);
+  await upsertTxBatchSafe(sb, chunk.slice(0, mid));
+  await upsertTxBatchSafe(sb, chunk.slice(mid));
 }
 
 async function upsertTxsInChunks(
@@ -240,12 +350,13 @@ async function upsertTxsInChunks(
   bookId: string,
   forceImported = false
 ) {
-  for (let i = 0; i < transactions.length; i += 250) {
-    const chunk = transactions
-      .slice(i, i + 250)
-      .map((t) => buildTxDbRow(t, bookId, forceImported));
-    const { error } = await sb.from('transactions').upsert(chunk, { onConflict: 'id' });
-    if (error) throw error;
+  const validRows = dedupeRowsById(
+    transactions
+      .filter((t) => isUuid(t.partyId) && Number(t.amountPaise) > 0 && Boolean(t.entryDate))
+      .map((t) => buildTxDbRow(t, bookId, forceImported))
+  );
+  for (let i = 0; i < validRows.length; i += 250) {
+    await upsertTxBatchSafe(sb, validRows.slice(i, i + 250));
   }
 }
 
