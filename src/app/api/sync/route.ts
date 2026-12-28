@@ -407,6 +407,74 @@ export async function POST(req: Request) {
           .eq('id', payload.txId);
         if (error) throw error;
       }
+    } else if (type === 'IMPORT_OLD_ENTRIES') {
+      const newParties = Array.isArray(payload?.newParties) ? payload.newParties : [];
+      const removedOpeningTxIds = Array.isArray(payload?.removedOpeningTxIds)
+        ? (payload.removedOpeningTxIds as unknown[]).filter(isUuid)
+        : [];
+      const newTransactions = Array.isArray(payload?.newTransactions)
+        ? payload.newTransactions
+        : [];
+
+      if (newParties.length > 0) {
+        const partyRows = newParties.map((p: Record<string, unknown>) => ({
+          ...(isUuid(p.id) ? { id: p.id } : {}),
+          book_id: bookId,
+          type: p.type === 'supplier' ? 'supplier' : 'customer',
+          name: String(p.name || 'Customer'),
+          phone: p.phone ? String(p.phone) : null,
+          address: p.address ?? null,
+          tags: buildPartyTags({
+            gstin: typeof p.gstin === 'string' ? p.gstin : undefined,
+            dueDate: typeof p.dueDate === 'string' ? p.dueDate : undefined,
+            promiseDate: typeof p.promiseDate === 'string' ? p.promiseDate : undefined,
+            messageLanguage: typeof p.messageLanguage === 'string' ? p.messageLanguage : undefined,
+          }),
+          credit_limit_paise: p.creditLimitPaise ?? null,
+          interest_override: p.interestOverride ?? null,
+          reminder_opt_out: Boolean(p.reminderOptOut),
+          is_archived: false,
+        }));
+        const { error: partyErr } = await sb
+          .from('parties')
+          .upsert(partyRows, { onConflict: 'id' });
+        if (partyErr) throw partyErr;
+      }
+
+      if (removedOpeningTxIds.length > 0) {
+        for (let i = 0; i < removedOpeningTxIds.length; i += 100) {
+          const chunk = removedOpeningTxIds.slice(i, i + 100);
+          const { error: remErr } = await sb
+            .from('transactions')
+            .update({ is_void: true, void_reason: 'PURGED_FROM_UI' })
+            .in('id', chunk);
+          if (remErr) throw remErr;
+        }
+      }
+
+      if (newTransactions.length > 0) {
+        for (let i = 0; i < newTransactions.length; i += 200) {
+          const chunk = newTransactions.slice(i, i + 200).map((t: Record<string, unknown>) => ({
+            ...(isUuid(t.id) ? { id: t.id } : {}),
+            book_id: bookId,
+            party_id: t.partyId,
+            direction: t.direction === 'got' ? 'got' : 'gave',
+            amount_paise: t.amountPaise,
+            entry_date: t.entryDate,
+            due_date: t.dueDate ?? t.entryDate,
+            interest_free_till: t.interestFreeTill ?? t.entryDate,
+            policy_snapshot: t.policySnapshot ?? {},
+            note: t.note ?? null,
+            bill_photo_path: null,
+            is_opening_balance: false,
+            is_void: false,
+          }));
+          const { error: txErr } = await sb
+            .from('transactions')
+            .upsert(chunk, { onConflict: 'id' });
+          if (txErr) throw txErr;
+        }
+      }
     } else if (type === 'ADD_WAIVER') {
       const adjId = isUuid(payload.id) ? payload.id : undefined;
       const { error } = await sb.from('adjustments').upsert(

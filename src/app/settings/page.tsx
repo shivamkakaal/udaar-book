@@ -1,10 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { CheckCircle2, Download, Upload, LogOut, Trash2 } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import { CheckCircle2, Download, Upload, LogOut, Trash2, AlertTriangle, FileSpreadsheet } from 'lucide-react';
 import { useUdhaarStore, Book } from '@/store/useUdhaarStore';
 import { createClient } from '@/lib/supabase/client';
-import { DEFAULT_UPI_ID, resolveUpiId } from '@/lib/format';
+import { DEFAULT_UPI_ID, resolveUpiId, formatRupees, formatDateIN } from '@/lib/format';
+import { parseOldEntriesCsv, planOldEntriesImport, CsvParseResult } from '@/lib/csvImport';
 import { BottomNav } from '@/components/BottomNav';
 import { InstallPromptBanner } from '@/components/InstallPromptBanner';
 
@@ -20,9 +21,46 @@ function SettingsForm({ book }: { book: Book }) {
     messageChannel,
     setMessageSettings,
     bulkImportParties,
+    importOldEntriesFromCsv,
+    importedCsvHashes,
     purgeParty,
   } = useUdhaarStore();
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
+  const [oldCsvFile, setOldCsvFile] = useState<{
+    fileName: string;
+    csvText: string;
+    parseResult: CsvParseResult;
+  } | null>(null);
+  const [oldBackupDone, setOldBackupDone] = useState(false);
+  const [oldImportResult, setOldImportResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  const oldImportPlan = useMemo(() => {
+    if (!oldCsvFile || oldCsvFile.parseResult.error) return null;
+    return planOldEntriesImport({
+      parseResult: oldCsvFile.parseResult,
+      bookId: book.id,
+      existingParties: parties,
+      existingTransactions: transactions,
+      importedCsvHashes,
+    });
+  }, [oldCsvFile, book.id, parties, transactions, importedCsvHashes]);
+
+  const downloadJsonBackup = () => {
+    const data = JSON.stringify({ books, parties, transactions, adjustments }, null, 2);
+    const blob = new Blob([data], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.style.display = 'none';
+    a.download = `udhaar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const [interestEnabled, setInterestEnabled] = useState(book.defaultPolicy.interestEnabled);
   const [graceValue, setGraceValue] = useState(String(book.defaultPolicy.graceValue));
@@ -268,6 +306,234 @@ function SettingsForm({ book }: { book: Book }) {
         </div>
       )}
 
+      <div id="old-entries-import" className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
+        <div className="flex items-center gap-2">
+          <FileSpreadsheet className="h-4 w-4 text-teal-700 shrink-0" />
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+            Purani Entries Import (CSV)
+          </h2>
+        </div>
+        <p className="text-[11px] text-slate-600 leading-relaxed">
+          CSV columns: <span className="font-semibold text-slate-800">Date, CustomerName, Note, YouGave, YouGot</span>. Purani entries usi party aur date ke saath add hongi; matched parties ka purana Opening Balance hat jayega taaki balance double na ho.
+        </p>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const csv =
+                'Date,CustomerName,Note,YouGave,YouGot\n' +
+                '2026-10-15,Ramesh Kumar,2kg Chini & Oil,1500,0\n' +
+                '20/10/2026,Ramesh Kumar,Cash jama,0,500\n' +
+                '05-11-2026,Sita General,Purana hisaab,2200,0\n';
+              const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.style.display = 'none';
+              a.download = 'purani-entries-template.csv';
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }}
+            className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Template CSV
+          </button>
+
+          <label className="flex items-center justify-center gap-1.5 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-semibold cursor-pointer">
+            <Upload className="h-3.5 w-3.5" />
+            CSV File Chunein
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const csvText = String(reader.result || '');
+                  const parseResult = parseOldEntriesCsv(csvText);
+                  setOldCsvFile({ fileName: file.name, csvText, parseResult });
+                  setOldBackupDone(false);
+                  setOldImportResult(null);
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
+
+        {oldCsvFile?.parseResult.error && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+            {oldCsvFile.parseResult.error}
+          </div>
+        )}
+
+        {oldCsvFile && oldImportPlan && (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900 truncate">
+                Preview: {oldCsvFile.fileName}
+              </span>
+              <button
+                type="button"
+                onClick={() => setOldCsvFile(null)}
+                className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 shrink-0"
+              >
+                Hatayein
+              </button>
+            </div>
+
+            {oldImportPlan.isDuplicateFile ? (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs font-semibold text-rose-700">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  Ye file pehle hi import ho chuki hai! Duplicate entries se bachne ke liye dobara import roka gaya.
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-1.5 text-center">
+                  <div className="bg-white border border-slate-200 rounded-lg p-2">
+                    <div className="text-[10px] text-slate-500">Total Entries</div>
+                    <div className="text-sm font-extrabold text-slate-900">
+                      {oldImportPlan.entriesToImport.length}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2">
+                    <div className="text-[10px] text-slate-500">Party Match Hui</div>
+                    <div className="text-sm font-extrabold text-emerald-700">
+                      {oldImportPlan.matchedPartiesCount}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-slate-200 rounded-lg p-2">
+                    <div className="text-[10px] text-slate-500">Nayi Parties</div>
+                    <div className="text-sm font-extrabold text-teal-700">
+                      {oldImportPlan.newPartyNames.length}
+                    </div>
+                  </div>
+                </div>
+
+                {oldImportPlan.matchedPartyNames.length > 0 && (
+                  <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                    Matched: <strong>{oldImportPlan.matchedPartyNames.join(', ')}</strong>
+                  </p>
+                )}
+
+                {oldImportPlan.newPartyNames.length > 0 && (
+                  <p className="text-[11px] text-teal-800 bg-teal-50 border border-teal-200 rounded-lg px-2.5 py-1.5">
+                    Nayi banengi: <strong>{oldImportPlan.newPartyNames.join(', ')}</strong>
+                  </p>
+                )}
+
+                {oldImportPlan.openingBalancesToRemove.length > 0 && (
+                  <p className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    Double balance rokne ke liye <strong>{oldImportPlan.openingBalancesToRemove.length}</strong> purani Opening Balance entry hata di jayegi (sirf import entries se balance banega).
+                  </p>
+                )}
+
+                {(oldImportPlan.duplicateEntryCount > 0 || oldCsvFile.parseResult.skippedRows > 0) && (
+                  <p className="text-[11px] text-slate-600">
+                    {oldImportPlan.duplicateEntryCount > 0
+                      ? `${oldImportPlan.duplicateEntryCount} pehle se maujood entries skip hongi. `
+                      : ''}
+                    {oldCsvFile.parseResult.skippedRows > 0
+                      ? `${oldCsvFile.parseResult.skippedRows} khali/invalid rows skip hui.`
+                      : ''}
+                  </p>
+                )}
+
+                {/* Sample Entries Preview */}
+                <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                  {oldImportPlan.entriesToImport.slice(0, 5).map((item, idx) => (
+                    <div key={idx} className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-800 truncate">{item.customerName}</div>
+                        <div className="text-slate-500 truncate">
+                          {formatDateIN(item.date)}
+                          {item.note ? ` • ${item.note}` : ''}
+                        </div>
+                      </div>
+                      <span
+                        className={`font-bold shrink-0 ${
+                          item.direction === 'gave' ? 'text-rose-600' : 'text-emerald-600'
+                        }`}
+                      >
+                        {item.direction === 'gave' ? 'Diya ' : 'Liya '}
+                        {formatRupees(item.amountPaise)}
+                      </span>
+                    </div>
+                  ))}
+                  {oldImportPlan.entriesToImport.length > 5 && (
+                    <div className="px-2.5 py-1 text-[10px] text-center text-slate-400">
+                      +{oldImportPlan.entriesToImport.length - 5} aur entries...
+                    </div>
+                  )}
+                </div>
+
+                {/* Mandatory Backup Option + Import Button */}
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadJsonBackup();
+                      setOldBackupDone(true);
+                    }}
+                    className={`w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold border ${
+                      oldBackupDone
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {oldBackupDone ? 'Backup Download Ho Gaya ✓' : '1. Pehle Backup Download Karein (.json)'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = importOldEntriesFromCsv(oldCsvFile.csvText, oldCsvFile.fileName);
+                      if (!res.ok) {
+                        setOldImportResult({
+                          ok: false,
+                          message: res.error || 'Import fail ho gaya.',
+                        });
+                        return;
+                      }
+                      setOldImportResult({
+                        ok: true,
+                        message: `${res.importedCount} entries import ho gayi! (${res.matchedPartiesCount} matched, ${res.newPartiesCount} nayi parties, ${res.removedOpeningCount} Opening Balance hataye gaye)`,
+                      });
+                      setOldCsvFile(null);
+                    }}
+                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm"
+                  >
+                    2. {oldImportPlan.entriesToImport.length} Entries Import Karein
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {oldImportResult && (
+          <div
+            className={`p-3 rounded-xl text-xs font-semibold ${
+              oldImportResult.ok
+                ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                : 'bg-rose-50 border border-rose-200 text-rose-700'
+            }`}
+          >
+            {oldImportResult.message}
+          </div>
+        )}
+      </div>
+
       <div id="bulk-upload" className="bg-white p-4 rounded-xl border border-slate-200 space-y-3">
         <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
           Bulk Upload Customers (Excel / CSV)
@@ -352,19 +618,7 @@ function SettingsForm({ book }: { book: Book }) {
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => {
-              const data = JSON.stringify({ books, parties, transactions, adjustments }, null, 2);
-              const blob = new Blob([data], { type: 'application/json' });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.style.display = 'none';
-              a.download = `udhaar-backup-${new Date().toISOString().slice(0, 10)}.json`;
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
-            }}
+            onClick={downloadJsonBackup}
             className="flex items-center justify-center gap-1.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold"
           >
             <Download className="h-3.5 w-3.5" />

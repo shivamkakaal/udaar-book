@@ -19,6 +19,11 @@ import {
   DEFAULT_UPI_ID,
   resolveUpiId,
 } from '@/lib/format';
+import {
+  parseOldEntriesCsv,
+  planOldEntriesImport,
+  normalizePartyNameKey,
+} from '@/lib/csvImport';
 
 export type UserRole = 'owner' | 'manager' | 'staff' | 'ca';
 export type PartySortBy = 'recent' | 'highest' | 'least' | 'name' | 'oldest';
@@ -363,6 +368,7 @@ interface UdhaarState {
   auditLogs: AuditLog[];
   purgedPartyIds: string[];
   purgedTxIds: string[];
+  importedCsvHashes: string[];
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing' | 'error';
   syncError: string | null;
@@ -402,6 +408,18 @@ interface UdhaarState {
       gstin?: string;
     }>
   ) => number;
+  importOldEntriesFromCsv: (
+    csvText: string,
+    fileName?: string
+  ) => {
+    ok: boolean;
+    importedCount: number;
+    matchedPartiesCount: number;
+    newPartiesCount: number;
+    removedOpeningCount: number;
+    skippedDuplicates: number;
+    error?: string;
+  };
   editParty: (
     partyId: string,
     updates: {
@@ -624,6 +642,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       auditLogs: [],
       purgedPartyIds: [],
       purgedTxIds: [],
+      importedCsvHashes: [],
       isHydrated: false,
       syncStatus: 'connected',
       syncError: null,
@@ -1242,6 +1261,163 @@ export const useUdhaarStore = create<UdhaarState>()(
         return imported;
       },
 
+      importOldEntriesFromCsv: (csvText, fileName) => {
+        const state = get();
+        const bookId = state.activeBookId;
+        const book = state.books.find((b) => b.id === bookId) ?? state.books[0];
+        const parseResult = parseOldEntriesCsv(csvText);
+        if (parseResult.error) {
+          return {
+            ok: false,
+            importedCount: 0,
+            matchedPartiesCount: 0,
+            newPartiesCount: 0,
+            removedOpeningCount: 0,
+            skippedDuplicates: 0,
+            error: parseResult.error,
+          };
+        }
+
+        const plan = planOldEntriesImport({
+          parseResult,
+          bookId,
+          existingParties: state.parties,
+          existingTransactions: state.transactions,
+          importedCsvHashes: state.importedCsvHashes,
+        });
+
+        if (plan.isDuplicateFile || plan.entriesToImport.length === 0) {
+          return {
+            ok: false,
+            importedCount: 0,
+            matchedPartiesCount: plan.matchedPartiesCount,
+            newPartiesCount: 0,
+            removedOpeningCount: 0,
+            skippedDuplicates: plan.duplicateEntryCount,
+            error: 'Ye file ya iski entries pehle hi import ho chuki hain! Duplicate roka gaya.',
+          };
+        }
+
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const newParties: Party[] = [];
+        const newPartyIdByKey = new Map<string, string>();
+        const partyById = new Map<string, Party>();
+        for (const p of state.parties) {
+          partyById.set(p.id, p);
+        }
+
+        for (let i = 0; i < plan.newPartyNames.length; i++) {
+          const name = plan.newPartyNames[i];
+          const key = normalizePartyNameKey(name);
+          const id = makeUuid();
+          const newParty: Party = {
+            id,
+            bookId,
+            type: 'customer',
+            name,
+            phone: '',
+            reminderOptOut: false,
+            publicToken: id,
+            createdAt: new Date(nowMs + i).toISOString(),
+          };
+          newParties.push(newParty);
+          newPartyIdByKey.set(key, id);
+          partyById.set(id, newParty);
+        }
+
+        const newTransactions: Transaction[] = plan.entriesToImport.map((entry, idx) => {
+          const targetPartyId =
+            entry.existingPartyId ?? newPartyIdByKey.get(entry.normalizedCustomerKey)!;
+          const targetParty = partyById.get(targetPartyId);
+          const effectivePolicy = resolvePartyPolicy(
+            book.defaultPolicy,
+            targetParty?.interestOverride
+          );
+          const resolvedDueDate = computeInterestFreeTill(entry.date, entry.date, {
+            graceValue: effectivePolicy.graceValue,
+            graceUnit: effectivePolicy.graceUnit,
+            graceFrom: 'entry_date',
+          });
+          const interestFreeTill = computeInterestFreeTill(
+            entry.date,
+            resolvedDueDate,
+            effectivePolicy
+          );
+
+          return {
+            id: makeUuid(),
+            bookId,
+            partyId: targetPartyId,
+            direction: entry.direction,
+            amountPaise: entry.amountPaise,
+            entryDate: entry.date,
+            dueDate: resolvedDueDate,
+            interestFreeTill,
+            policySnapshot: effectivePolicy,
+            note: entry.note || undefined,
+            isOpeningBalance: false,
+            isVoid: false,
+            createdBy: `User (${state.currentRole})`,
+            createdAt: new Date(nowMs + plan.newPartyNames.length + idx).toISOString(),
+          };
+        });
+
+        const removedOpeningIds = plan.openingBalancesToRemove.map((o) => o.id);
+        const removedOpeningSet = new Set(removedOpeningIds);
+
+        const audit: AuditLog = {
+          id: `log-${nowMs}`,
+          bookId,
+          actorName: `User (${state.currentRole})`,
+          action: 'OLD_ENTRIES_IMPORTED',
+          entityType: 'transaction',
+          entityId: bookId,
+          details: `Imported ${newTransactions.length} old entries (${plan.matchedPartiesCount} matched, ${newParties.length} new parties, ${removedOpeningIds.length} opening balances replaced)${fileName ? ` from ${fileName}` : ''}`,
+          createdAt: nowIso,
+        };
+
+        set((s) => ({
+          parties: [...s.parties, ...newParties],
+          transactions: [
+            ...newTransactions,
+            ...s.transactions.filter((t) => !removedOpeningSet.has(t.id)),
+          ],
+          cashbookEntries:
+            removedOpeningIds.length > 0
+              ? s.cashbookEntries.filter((c) => !c.linkedTxId || !removedOpeningSet.has(c.linkedTxId))
+              : s.cashbookEntries,
+          purgedTxIds:
+            removedOpeningIds.length > 0
+              ? Array.from(new Set([...s.purgedTxIds, ...removedOpeningIds]))
+              : s.purgedTxIds,
+          importedCsvHashes: s.importedCsvHashes.includes(plan.csvHash)
+            ? s.importedCsvHashes
+            : [...s.importedCsvHashes, plan.csvHash],
+          auditLogs: [audit, ...s.auditLogs],
+        }));
+
+        syncToServer(
+          'IMPORT_OLD_ENTRIES',
+          {
+            bookId,
+            newParties,
+            removedOpeningTxIds: removedOpeningIds,
+            newTransactions,
+          },
+          audit
+        );
+
+        return {
+          ok: true,
+          importedCount: newTransactions.length,
+          matchedPartiesCount: plan.matchedPartiesCount,
+          newPartiesCount: newParties.length,
+          removedOpeningCount: removedOpeningIds.length,
+          skippedDuplicates: plan.duplicateEntryCount,
+        };
+      },
+
       editParty: (partyId, updates) =>
         set((s) => {
           const party = s.parties.find((p) => p.id === partyId);
@@ -1786,6 +1962,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         auditLogs: state.auditLogs,
         purgedPartyIds: state.purgedPartyIds,
         purgedTxIds: state.purgedTxIds,
+        importedCsvHashes: state.importedCsvHashes,
         autoSendMessage: state.autoSendMessage,
         autoSendDefaultV5: true,
         messageChannel: state.messageChannel,
