@@ -37,12 +37,30 @@ function triggerDownload(blob: Blob, filename: string) {
 }
 
 function ReportsContent() {
-  const { parties, books, transactions, cashbookEntries, activeBookId, getPartyBalance, hydrateFromServer } = useUdhaarStore();
+  const {
+    parties,
+    books,
+    transactions,
+    cashbookEntries,
+    activeBookId,
+    getPartyBalance,
+    hydrateFromServer,
+    isHydrated,
+    syncStatus,
+  } = useUdhaarStore();
+  const [syncWaitExpired, setSyncWaitExpired] = useState(false);
   useEffect(() => {
     hydrateFromServer();
+    const timer = setTimeout(() => setSyncWaitExpired(true), 6500);
+    return () => clearTimeout(timer);
   }, [hydrateFromServer]);
   const activeBook = books.find((b) => b.id === activeBookId) ?? books[0];
+  const resolvedBookId = activeBook?.id ?? activeBookId;
   const effectiveUpiId = resolveUpiId(activeBook?.upiId);
+  const showInitialLoading =
+    (!isHydrated || (parties.length === 0 && syncStatus === 'syncing')) &&
+    syncStatus !== 'offline' &&
+    !syncWaitExpired;
 
   const [reportTab, setReportTab] = useState<'transactions' | 'cashbook'>('transactions');
   const [period, setPeriod] = useState<'last_30' | 'this_month' | 'last_month' | 'custom'>('last_30');
@@ -78,7 +96,7 @@ function ReportsContent() {
   const filteredTransactions = useMemo(() => {
     return transactions
       .filter((t) => {
-        if (t.bookId !== activeBookId || t.archivedFromUi) return false;
+        if (t.bookId !== resolvedBookId || t.archivedFromUi) return false;
         const party = partyMap.get(t.partyId);
         if (!party || party.isArchived || party.isDeleted) return false;
         if (t.entryDate < dateRange.from || t.entryDate > dateRange.to) return false;
@@ -87,12 +105,12 @@ function ReportsContent() {
         return true;
       })
       .sort((a, b) => b.entryDate.localeCompare(a.entryDate));
-  }, [transactions, activeBookId, partyMap, dateRange, partyFilter, txTypeFilter]);
+  }, [transactions, resolvedBookId, partyMap, dateRange, partyFilter, txTypeFilter]);
 
   const filteredCashbook = useMemo(() => {
     return cashbookEntries
       .filter((c) => {
-        if (c.bookId !== activeBookId) return false;
+        if (c.bookId !== resolvedBookId) return false;
         if (c.date < dateRange.from || c.date > dateRange.to) return false;
         if (cbTypeFilter !== 'all' && c.kind !== cbTypeFilter) return false;
         return true;
@@ -128,8 +146,8 @@ function ReportsContent() {
   }, [filteredCashbook]);
 
   const bookCustomers = useMemo(
-    () => parties.filter((p) => p.bookId === activeBookId && p.type === 'customer' && !p.isArchived && !p.isDeleted),
-    [parties, activeBookId]
+    () => parties.filter((p) => p.bookId === resolvedBookId && p.type === 'customer' && !p.isArchived && !p.isDeleted),
+    [parties, resolvedBookId]
   );
 
   const defaulters = useMemo(() => {
@@ -357,7 +375,7 @@ function ReportsContent() {
               >
                 <option value="all">All Parties</option>
                 {parties
-                  .filter((p) => p.bookId === activeBookId && !p.isArchived && !p.isDeleted)
+                  .filter((p) => p.bookId === resolvedBookId && !p.isArchived && !p.isDeleted)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
@@ -395,20 +413,20 @@ function ReportsContent() {
                 Collection Summary ({formatDateIN(dateRange.from)} - {formatDateIN(dateRange.to)})
               </h2>
               <div className="text-xl font-extrabold text-emerald-700">
-                {formatRupees(collectionStats.total)}
+                {showInitialLoading ? '...' : formatRupees(collectionStats.total)}
               </div>
               <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
                 <div className="bg-slate-50 p-1.5 rounded-lg">
                   <div className="text-slate-500">Cash</div>
-                  <div className="font-bold text-slate-900">{formatRupees(collectionStats.cash)}</div>
+                  <div className="font-bold text-slate-900">{showInitialLoading ? '...' : formatRupees(collectionStats.cash)}</div>
                 </div>
                 <div className="bg-slate-50 p-1.5 rounded-lg">
                   <div className="text-slate-500">UPI</div>
-                  <div className="font-bold text-slate-900">{formatRupees(collectionStats.upi)}</div>
+                  <div className="font-bold text-slate-900">{showInitialLoading ? '...' : formatRupees(collectionStats.upi)}</div>
                 </div>
                 <div className="bg-slate-50 p-1.5 rounded-lg">
                   <div className="text-slate-500">Bank</div>
-                  <div className="font-bold text-slate-900">{formatRupees(collectionStats.bank)}</div>
+                  <div className="font-bold text-slate-900">{showInitialLoading ? '...' : formatRupees(collectionStats.bank)}</div>
                 </div>
               </div>
             </div>

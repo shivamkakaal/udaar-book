@@ -9,12 +9,7 @@ export function GloduButton() {
 
   if (pathname?.startsWith('/c/') || pathname === '/settings' || isModalOpen) return null;
 
-  const bottomClass =
-    pathname === '/'
-      ? 'bottom-36'
-      : pathname === '/cashbook'
-      ? 'bottom-32'
-      : 'bottom-20';
+  const bottomClass = pathname === '/cashbook' ? 'bottom-32' : 'bottom-20';
 
   return (
     <a
@@ -22,9 +17,9 @@ export function GloduButton() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Open Glodu AI Assistant"
-      className={`fixed ${bottomClass} right-4 md:right-[calc(50%-13rem)] z-30 flex flex-col items-center gap-0.5 group`}
+      className={`fixed ${bottomClass} right-3 md:right-[calc(50%-13rem)] z-30 flex flex-col items-center gap-0.5 group`}
     >
-      <div className="h-12 w-12 rounded-full overflow-hidden bg-white shadow-lg border-2 border-emerald-500 transition-transform active:scale-95">
+      <div className="h-11 w-11 rounded-full overflow-hidden bg-white shadow-lg border-2 border-emerald-500 transition-transform active:scale-95">
         <img
           src="/glodu.jpg"
           alt="Glodu"

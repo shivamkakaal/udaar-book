@@ -1,4 +1,4 @@
-const CACHE_NAME = 'udhaarbook-v5';
+const CACHE_NAME = 'udhaarbook-v6';
 const APP_SHELL = ['/', '/manifest.json', '/logo.jpg'];
 
 self.addEventListener('install', (event) => {
@@ -26,7 +26,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) return;
 
-  // For navigations / app pages: fast network with 3.5s timeout fallback to cache so fresh deploys aren't masked by stale cache
+  // For navigations / app pages: always fetch fresh deploy first; only fall back to cache if offline or after 6s timeout
   if (event.request.mode === 'navigate') {
     event.respondWith(
       new Promise((resolve) => {
@@ -38,9 +38,9 @@ self.addEventListener('fetch', (event) => {
             settled = true;
             resolve(cached);
           }
-        }, 3500);
+        }, 6000);
 
-        fetch(event.request)
+        fetch(event.request, { cache: 'no-store' })
           .then((res) => {
             clearTimeout(timer);
             if (res.ok) {

@@ -131,13 +131,14 @@ export function buildWhatsAppReceiptText(params: {
   customerLink?: string;
 }): string {
   const { customerName, amountPaise, entryDate, interestFreeTill, policy } = params;
+  const paymentFooter = buildPaymentFooter();
 
   if (!policy.interestEnabled) {
     return [
       `Namaste ${customerName} ji,`,
       `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${SHOP_DISPLAY_NAME}.`,
       `Bhugtan ki antim tareekh: ${formatDateIN(interestFreeTill)}.`,
-      MESSAGE_FOOTER,
+      paymentFooter,
     ].join('\n');
   }
 
@@ -148,7 +149,7 @@ export function buildWhatsAppReceiptText(params: {
     `Aaj ka udhaar: ${formatRupees(amountPaise)} (${formatDateIN(entryDate)}) - ${SHOP_DISPLAY_NAME}.`,
     `Bhugtan ki antim tareekh: ${formatDateIN(interestFreeTill)}. Is tareekh tak koi byaaj nahi.`,
     `Iske baad ${rateText} byaaj lagega.`,
-    MESSAGE_FOOTER,
+    paymentFooter,
   ].join('\n');
 }
 

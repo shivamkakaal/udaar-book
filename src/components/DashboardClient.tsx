@@ -459,7 +459,7 @@ export function DashboardClient() {
       </div>
 
       {/* Simple Khatabook-Style Party List: Naam, Last Date, Amount, Hara/Peela/Laal Nishan */}
-      <div className="flex-1 px-4 space-y-2 pb-56">
+      <div className="flex-1 px-4 space-y-2 pb-48">
         {showInitialLoading ? (
           <div className="text-center py-10 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
             Data load ho raha hai...
@@ -553,7 +553,7 @@ export function DashboardClient() {
       {/* Bottom Big Add Customer Button */}
       <button
         onClick={openAddPartyModal}
-        className="fixed bottom-20 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-auto md:right-[calc(50%-13rem)] z-30 flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-full shadow-lg font-bold text-sm transition-transform active:scale-95"
+        className="fixed bottom-20 left-1/2 -translate-x-1/2 z-30 flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-3.5 rounded-full shadow-lg font-bold text-sm transition-transform active:scale-95"
       >
         <UserPlus className="h-4 w-4" />
         <span>Add Customer</span>

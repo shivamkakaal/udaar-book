@@ -347,6 +347,20 @@ function PartyLedgerContent() {
     return Number.isFinite(res) ? Math.max(0, Math.round(res * 100) / 100) : null;
   };
 
+  const handleCalcInput = (nextExpr: string) => {
+    setCalcExpr(nextExpr);
+    if (nextExpr === '') {
+      setAmountRs('');
+      return;
+    }
+    if (/\d$/.test(nextExpr)) {
+      const val = evaluateCalcExpr(nextExpr);
+      if (val !== null) {
+        setAmountRs(String(val));
+      }
+    }
+  };
+
   const openEntryModal = (dir: 'gave' | 'got') => {
     setSendWa(true);
     setShowCalculator(false);
@@ -361,7 +375,13 @@ function PartyLedgerContent() {
 
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!entryModal || newAmountPaise <= 0) return;
+    const resolvedAmountPaise =
+      newAmountPaise > 0
+        ? newAmountPaise
+        : showCalculator && calcExpr
+        ? Math.round((evaluateCalcExpr(calcExpr) ?? 0) * 100)
+        : 0;
+    if (!entryModal || resolvedAmountPaise <= 0) return;
     if (wouldExceedLimit && !limitConfirmed) return;
 
     const direction = entryModal;
@@ -369,7 +389,7 @@ function PartyLedgerContent() {
       bookId: book.id,
       partyId: party.id,
       direction,
-      amountPaise: newAmountPaise,
+      amountPaise: resolvedAmountPaise,
       entryDate,
       note: note.trim() || undefined,
       billPhotoUrl,
@@ -538,7 +558,7 @@ function PartyLedgerContent() {
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-50 pb-48">
+    <div className="flex flex-col min-h-screen bg-slate-50 pb-52">
       {/* Print-only PDF Statement Header & Table */}
       <div className="hidden print:block p-6 text-slate-900 bg-white">
         <div className="flex items-start justify-between border-b border-slate-300 pb-3 mb-4">
@@ -994,14 +1014,14 @@ function PartyLedgerContent() {
 
       {/* Party Message / Reminder Audit Log */}
       {partyMessageLogs.length > 0 && (
-        <div className="mx-4 mt-4 bg-white p-3.5 rounded-xl border border-slate-200 space-y-1.5 print:hidden">
+        <div className="mx-4 mt-4 bg-white p-3.5 rounded-xl border border-slate-200 space-y-2 print:hidden">
           <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
             Message / Reminder History
           </h3>
           {partyMessageLogs.map((l) => (
-            <div key={l.id} className="text-[11px] text-slate-600 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="truncate">{l.details}</div>
+            <div key={l.id} className="text-[11px] text-slate-600 flex flex-col items-start gap-1.5 border-b border-slate-100 last:border-b-0 pb-2 last:pb-0">
+              <div className="w-full">
+                <div className="break-words">{l.details}</div>
                 <div className="text-[10px] text-slate-400">
                   {new Date(l.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })}
                 </div>
@@ -1010,17 +1030,18 @@ function PartyLedgerContent() {
                 <button
                   type="button"
                   onClick={() => confirmMessageSent(l.id)}
-                  className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold shrink-0 hover:bg-emerald-100"
+                  className="px-2.5 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold hover:bg-emerald-100"
                 >
                   Confirm Sent
                 </button>
               ) : (
-                <span className="text-[10px] font-semibold text-emerald-700 shrink-0">Sent ✓</span>
+                <span className="text-[10px] font-semibold text-emerald-700">Sent ✓</span>
               )}
             </div>
           ))}
         </div>
       )}
+      <div className="h-24 print:hidden" />
 
       {/* Bottom Action Bar: Paise Diye / Paise Mile */}
       <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
@@ -1088,57 +1109,63 @@ function PartyLedgerContent() {
                     <span className="text-[9px] font-bold mt-0.5">Calc</span>
                   </button>
                 </div>
-                {showCalculator && (
-                  <div className="mt-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200 space-y-2">
-                    <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 text-right font-mono text-sm font-bold text-slate-800 min-h-[34px]">
-                      {calcExpr || '0'}
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {['7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', 'C', '0', '.', '/'].map((key) => (
+                {showCalculator && (() => {
+                  const calcPreview = evaluateCalcExpr(calcExpr);
+                  return (
+                    <div className="mt-2 p-2.5 bg-slate-100 rounded-xl border border-slate-200 space-y-2">
+                      <div className="bg-white px-3 py-2 rounded-lg border border-slate-200 text-right font-mono text-sm font-bold text-slate-800 min-h-[34px] flex items-center justify-between gap-2">
+                        <span className="text-xs text-slate-500">
+                          {calcPreview !== null ? `Total: ₹${calcPreview}` : ''}
+                        </span>
+                        <span className="truncate">{calcExpr || '0'}</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {['7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', 'C', '0', '.', '/'].map((key) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => {
+                              if (key === 'C') handleCalcInput('');
+                              else handleCalcInput(calcExpr + key);
+                            }}
+                            className={`py-2 rounded-lg text-sm font-bold ${
+                              ['+', '-', '*', '/'].includes(key)
+                                ? 'bg-amber-100 text-amber-900'
+                                : key === 'C'
+                                ? 'bg-rose-100 text-rose-700'
+                                : 'bg-white text-slate-800 border border-slate-200'
+                            }`}
+                          >
+                            {key}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
                         <button
-                          key={key}
+                          type="button"
+                          onClick={() => handleCalcInput(calcExpr.slice(0, -1))}
+                          className="py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
+                        >
+                          ⌫ Back
+                        </button>
+                        <button
                           type="button"
                           onClick={() => {
-                            if (key === 'C') setCalcExpr('');
-                            else setCalcExpr((prev) => prev + key);
+                            const total = evaluateCalcExpr(calcExpr);
+                            if (total !== null) {
+                              setAmountRs(String(total));
+                              setCalcExpr(String(total));
+                            }
+                            setShowCalculator(false);
                           }}
-                          className={`py-2 rounded-lg text-sm font-bold ${
-                            ['+', '-', '*', '/'].includes(key)
-                              ? 'bg-amber-100 text-amber-900'
-                              : key === 'C'
-                              ? 'bg-rose-100 text-rose-700'
-                              : 'bg-white text-slate-800 border border-slate-200'
-                          }`}
+                          className="py-2 bg-teal-700 text-white rounded-lg text-xs font-bold"
                         >
-                          {key}
+                          = Use Total
                         </button>
-                      ))}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setCalcExpr((prev) => prev.slice(0, -1))}
-                        className="py-2 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700"
-                      >
-                        ⌫ Back
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const total = evaluateCalcExpr(calcExpr);
-                          if (total !== null) {
-                            setAmountRs(String(total));
-                            setCalcExpr(String(total));
-                          }
-                          setShowCalculator(false);
-                        }}
-                        className="py-2 bg-teal-700 text-white rounded-lg text-xs font-bold"
-                      >
-                        = Use Total
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
                 {entryModal === 'got' && balance.totalDuePaise > 0 && (
                   <div className="flex items-center justify-center gap-2 mt-2">
                     <button
@@ -1261,7 +1288,7 @@ function PartyLedgerContent() {
                       onChange={(e) => setSendWa(e.target.checked)}
                       className="rounded accent-emerald-600 h-4 w-4"
                     />
-                    Message bhejein (Save ke baad)
+                    Entry ke baad message bhejein
                   </span>
                   <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
                     {(['whatsapp', 'sms'] as const).map((ch) => (

@@ -16,23 +16,29 @@ export function PromiseDateInput({
   ariaLabel = 'Promise date',
   className = '',
 }: PromiseDateInputProps) {
+  const safeValue = value && isValidPromiseDate(value) ? value : '';
   const [editingDraft, setEditingDraft] = useState<string | null>(null);
-  const displayValue = editingDraft ?? value;
+  const [justSaved, setJustSaved] = useState(false);
+  const displayValue = editingDraft ?? safeValue;
 
   const commitValue = (candidate: string) => {
     setEditingDraft(null);
     if (candidate === '') {
-      if (value !== '') {
+      if (safeValue !== '') {
         onSave('');
+        setJustSaved(true);
+        setTimeout(() => setJustSaved(false), 1500);
       }
       return;
     }
-    if (isValidPromiseDate(candidate) && candidate !== value) {
+    if (isValidPromiseDate(candidate) && candidate !== safeValue) {
       onSave(candidate);
+      setJustSaved(true);
+      setTimeout(() => setJustSaved(false), 1500);
     }
   };
 
-  const isDirty = editingDraft !== null && editingDraft !== value;
+  const isDirty = editingDraft !== null && editingDraft !== safeValue;
   const canSave = isDirty && (editingDraft === '' || isValidPromiseDate(editingDraft));
 
   return (
@@ -43,7 +49,7 @@ export function PromiseDateInput({
         max="2100-12-31"
         value={displayValue}
         aria-label={ariaLabel}
-        onFocus={() => setEditingDraft(value)}
+        onFocus={() => setEditingDraft(safeValue)}
         onChange={(e) => setEditingDraft(e.target.value)}
         onBlur={() => {
           if (editingDraft !== null) {
@@ -61,6 +67,9 @@ export function PromiseDateInput({
         >
           Save
         </button>
+      )}
+      {justSaved && !canSave && (
+        <span className="text-[10px] font-bold text-emerald-700">Saved ✓</span>
       )}
     </div>
   );

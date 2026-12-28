@@ -228,7 +228,10 @@ function parsePartyTags(tags: unknown): {
     if (typeof t !== 'string') continue;
     if (t.startsWith('gstin:')) gstin = t.slice(6);
     else if (t.startsWith('due:')) dueDate = t.slice(4);
-    else if (t.startsWith('promise:')) promiseDate = t.slice(8);
+    else if (t.startsWith('promise:')) {
+      const cand = t.slice(8).trim();
+      if (isValidPromiseDate(cand)) promiseDate = cand;
+    }
     else if (t.startsWith('lang:')) {
       const l = t.slice(5);
       if (l === 'english' || l === 'hindi' || l === 'hinglish') {
@@ -263,6 +266,7 @@ interface UdhaarState {
   pendingSyncCount: number;
   isModalOpen: boolean;
   autoSendMessage: boolean;
+  autoSendDefaultV2?: boolean;
   messageChannel: MessageChannel;
   partySortBy: PartySortBy;
 
@@ -522,7 +526,8 @@ export const useUdhaarStore = create<UdhaarState>()(
       lastSyncAt: null,
       pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
       isModalOpen: false,
-      autoSendMessage: false,
+      autoSendMessage: true,
+      autoSendDefaultV2: true,
       messageChannel: 'whatsapp',
       partySortBy: 'recent',
 
@@ -793,7 +798,11 @@ export const useUdhaarStore = create<UdhaarState>()(
                 reminderOptOut: Boolean(p.reminder_opt_out),
                 messageLanguage: tagMeta.messageLanguage ?? prev?.messageLanguage ?? 'hinglish',
                 publicToken: String(p.id),
-                promiseDate: tagMeta.promiseDate ?? prev?.promiseDate,
+                promiseDate:
+                  tagMeta.promiseDate ??
+                  (prev?.promiseDate && isValidPromiseDate(prev.promiseDate)
+                    ? prev.promiseDate
+                    : undefined),
                 isArchived,
                 isDeleted,
                 createdAt: p.created_at ? String(p.created_at) : prev?.createdAt,
@@ -1742,6 +1751,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         purgedPartyIds: state.purgedPartyIds,
         purgedTxIds: state.purgedTxIds,
         autoSendMessage: state.autoSendMessage,
+        autoSendDefaultV2: true,
         messageChannel: state.messageChannel,
         partySortBy: state.partySortBy,
       }),
@@ -1760,12 +1770,23 @@ export const useUdhaarStore = create<UdhaarState>()(
         const mergedActiveBookId = mergedBooks.some((b) => b.id === persisted.activeBookId)
           ? persisted.activeBookId!
           : mergedBooks[0].id;
+        const sanitizedParties = Array.isArray(persisted.parties)
+          ? persisted.parties.map((p) => ({
+              ...p,
+              promiseDate:
+                p.promiseDate && isValidPromiseDate(p.promiseDate) ? p.promiseDate : undefined,
+            }))
+          : currentState.parties;
         return {
           ...currentState,
           ...persisted,
           books: mergedBooks,
+          parties: sanitizedParties,
           activeBookId: mergedActiveBookId,
-          autoSendMessage: Boolean(persisted.autoSendMessage ?? currentState.autoSendMessage),
+          autoSendMessage: persisted.autoSendDefaultV2
+            ? Boolean(persisted.autoSendMessage)
+            : true,
+          autoSendDefaultV2: true,
           pendingSyncCount: typeof window !== 'undefined' ? readOfflineQueue().length : 0,
         };
       },
