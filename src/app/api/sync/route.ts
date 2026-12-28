@@ -70,10 +70,17 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const light = searchParams.get('light') === '1';
     const txOnly = searchParams.get('txOnly') === '1';
+    const idsOnly = searchParams.get('idsOnly') === '1';
+    const txSince = searchParams.get('txSince');
     const auditOnly = searchParams.get('audit') === '1';
     const partyBillsId = searchParams.get('partyBills');
     const txOffset = Math.max(0, Number(searchParams.get('txOffset') ?? '0') || 0);
     const txLimit = Math.min(2000, Math.max(100, Number(searchParams.get('txLimit') ?? '1500') || 1500));
+    const txLightCols =
+      'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at';
+    const partyCols = light || idsOnly
+      ? 'id,book_id,type,name,phone,address,tags,credit_limit_paise,interest_override,reminder_opt_out,is_archived,created_at'
+      : '*';
 
     if (partyBillsId && isUuid(partyBillsId)) {
       const { data: billRows, error } = await sb
@@ -99,10 +106,93 @@ export async function GET(req: Request) {
       return NextResponse.json({ books: books ?? [], auditLogs: auditLogs ?? [] });
     }
 
+    if (txSince) {
+      const parsedMs = Date.parse(txSince);
+      if (!Number.isFinite(parsedMs)) {
+        return NextResponse.json({ error: 'Invalid txSince parameter' }, { status: 400 });
+      }
+      const sinceIso = new Date(Math.max(0, parsedMs - 5000)).toISOString();
+      const updatedRows = await fetchAllPaginated(async (from, to) => {
+        const res = await sb
+          .from('transactions')
+          .select(txLightCols)
+          .gte('updated_at', sinceIso)
+          .order('updated_at', { ascending: false })
+          .range(from, to);
+        return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+      });
+      return NextResponse.json(
+        { transactions: updatedRows },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (idsOnly) {
+      const [booksRes, allParties, allTxMeta, allAdjustments, latestUpdatedRes] = await Promise.all([
+        sb.from('books').select('*').order('created_at', { ascending: true }),
+        fetchAllPaginated(async (from, to) => {
+          const res = await sb
+            .from('parties')
+            .select(partyCols)
+            .order('created_at', { ascending: true })
+            .range(from, to);
+          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        }),
+        fetchAllPaginated(async (from, to) => {
+          const res = await sb
+            .from('transactions')
+            .select('id,void_reason')
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        }),
+        fetchAllPaginated(async (from, to) => {
+          const res = await sb
+            .from('adjustments')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(from, to);
+          return { data: res.data as unknown as Record<string, unknown>[] | null, error: res.error };
+        }),
+        sb
+          .from('transactions')
+          .select('updated_at')
+          .order('updated_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      if (booksRes.error) throw booksRes.error;
+      const books = booksRes.data ?? [];
+      const txIds: string[] = [];
+      const purgedTxIds: string[] = [];
+      for (const row of allTxMeta) {
+        const id = String(row.id ?? '');
+        if (!id) continue;
+        if (row.void_reason === 'PURGED_FROM_UI') purgedTxIds.push(id);
+        else txIds.push(id);
+      }
+      return NextResponse.json(
+        {
+          books: books.map((b: Record<string, unknown>) => ({
+            ...b,
+            upi_id: resolveUpiId(typeof b.upi_id === 'string' ? b.upi_id : undefined),
+          })),
+          parties: allParties,
+          adjustments: allAdjustments,
+          txIds,
+          purgedTxIds,
+          totalTransactions: txIds.length,
+          maxTxUpdatedAt: latestUpdatedRes.data?.updated_at
+            ? String(latestUpdatedRes.data.updated_at)
+            : null,
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
     const fetchTxSlice = async (offset: number, limit: number) => {
-      const cols = light || txOnly
-        ? 'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at'
-        : '*';
+      const cols = light || txOnly ? txLightCols : '*';
       // Fetch up to `limit` in PostgREST 1000-row pages cleanly so 1,000-row cap never truncates data
       const rows: Record<string, unknown>[] = [];
       let totalCount = 0;
@@ -143,10 +233,6 @@ export async function GET(req: Request) {
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
-
-    const partyCols = light
-      ? 'id,book_id,type,name,phone,address,tags,credit_limit_paise,interest_override,reminder_opt_out,is_archived,created_at'
-      : '*';
 
     const [booksRes, allParties, txSlice, allAdjustments, auditRes] = await Promise.all([
       sb.from('books').select('*').order('created_at', { ascending: true }),
@@ -282,6 +368,7 @@ function buildTxDbRow(t: Record<string, unknown>, bookId: string, forceImported 
     ...(typeof t.createdAt === 'string' && !Number.isNaN(Date.parse(t.createdAt))
       ? { created_at: t.createdAt }
       : {}),
+    updated_at: new Date().toISOString(),
   };
 }
 
@@ -365,7 +452,7 @@ async function markPurgedTxsInChunks(sb: SupabaseClient, txIds: string[]) {
     const chunk = txIds.slice(i, i + 200);
     const { error } = await sb
       .from('transactions')
-      .update({ is_void: true, void_reason: 'PURGED_FROM_UI' })
+      .update({ is_void: true, void_reason: 'PURGED_FROM_UI', updated_at: new Date().toISOString() })
       .in('id', chunk);
     if (error) throw error;
   }
@@ -376,6 +463,25 @@ export async function POST(req: Request) {
     const sb = getAdminClient();
     const body = await req.json();
     const { type, payload } = body;
+
+    if (type === 'FETCH_TX_BY_IDS') {
+      const reqIds = Array.isArray(payload?.ids)
+        ? (payload.ids as unknown[]).filter(isUuid).slice(0, 3000)
+        : [];
+      const txLightCols =
+        'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at';
+      const rows: Record<string, unknown>[] = [];
+      for (let i = 0; i < reqIds.length; i += 200) {
+        const chunk = reqIds.slice(i, i + 200);
+        const { data, error } = await sb
+          .from('transactions')
+          .select(txLightCols)
+          .in('id', chunk);
+        if (error) throw error;
+        if (data) rows.push(...(data as unknown as Record<string, unknown>[]));
+      }
+      return NextResponse.json({ ok: true, transactions: rows });
+    }
 
     if (type === 'ADD_BOOK') {
       const bookUuid = isUuid(payload?.id) ? payload.id : undefined;
@@ -559,6 +665,7 @@ export async function POST(req: Request) {
           bill_photo_path: payload.billPhotoUrl ?? null,
           is_opening_balance: Boolean(payload.isOpeningBalance),
           is_void: Boolean(payload.isVoid),
+          updated_at: new Date().toISOString(),
         },
         { onConflict: 'id' }
       );
@@ -567,7 +674,11 @@ export async function POST(req: Request) {
       if (isUuid(payload.txId)) {
         const { error } = await sb
           .from('transactions')
-          .update({ is_void: true, void_reason: payload.reason })
+          .update({
+            is_void: true,
+            void_reason: payload.reason,
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', payload.txId);
         if (error) throw error;
       }
@@ -579,6 +690,7 @@ export async function POST(req: Request) {
           .update({
             is_void: keepVoid,
             void_reason: keepVoid ? (payload.voidReason ?? null) : null,
+            updated_at: new Date().toISOString(),
           })
           .eq('id', payload.txId);
         if (error) throw error;
@@ -594,6 +706,7 @@ export async function POST(req: Request) {
           .update({
             is_void: true,
             void_reason: type === 'PURGE_TRANSACTION' ? 'PURGED_FROM_UI' : archiveReason,
+            updated_at: new Date().toISOString(),
           })
           .eq('id', payload.txId);
         if (error) throw error;

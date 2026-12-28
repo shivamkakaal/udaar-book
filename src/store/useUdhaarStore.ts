@@ -437,6 +437,7 @@ interface UdhaarState {
   hasLocalHydrated: boolean;
   csvImportProgress: CsvImportProgress | null;
   syncProgress: SyncProgress | null;
+  lastServerTxUpdatedAt: string | null;
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing' | 'error';
   syncError: string | null;
@@ -953,6 +954,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       hasLocalHydrated: false,
       csvImportProgress: null,
       syncProgress: null,
+      lastServerTxUpdatedAt: null,
       isHydrated: false,
       syncStatus: 'connected',
       syncError: null,
@@ -1052,14 +1054,14 @@ export const useUdhaarStore = create<UdhaarState>()(
           controller.abort();
         }, SYNC_TOTAL_TIMEOUT_MS);
 
-        const fetchJsonWithTimeout = async (url: string): Promise<Response> => {
+        const fetchJsonWithTimeout = async (url: string, init?: RequestInit): Promise<Response> => {
           const reqController = new AbortController();
           const onParentAbort = () => reqController.abort();
           if (controller.signal.aborted) reqController.abort();
           else controller.signal.addEventListener('abort', onParentAbort, { once: true });
           const reqTimer = setTimeout(() => reqController.abort(), SYNC_REQUEST_TIMEOUT_MS);
           try {
-            return await fetch(url, { signal: reqController.signal, cache: 'no-store' });
+            return await fetch(url, { ...init, signal: reqController.signal, cache: 'no-store' });
           } catch (err) {
             if (timeoutErrorMsg) throw new Error(timeoutErrorMsg);
             if (err instanceof Error && err.name === 'AbortError' && !controller.signal.aborted) {
@@ -1136,8 +1138,34 @@ export const useUdhaarStore = create<UdhaarState>()(
             writeOfflineQueue(additiveQueue);
           }
 
-          // Phase 2: Download server snapshot (2000/page, max 2 concurrent pages) so we know every ID already on Supabase
-          currentStageLabel = 'Server se book & parties load ho rahi hain';
+          // Pre-check rescue store so even a device upgrading from localStorage takes fast idsOnly path
+          let hadLegacyRescue = false;
+          const rescueCandidates: string[] = [];
+          const idbRescueRaw = await readIdbRaw(LEGACY_RESCUE_KEY);
+          if (idbRescueRaw) {
+            hadLegacyRescue = true;
+            rescueCandidates.push(idbRescueRaw);
+          }
+          if (typeof window !== 'undefined') {
+            try {
+              const lsRaw = window.localStorage.getItem('udhaar_book_storage');
+              if (lsRaw) {
+                hadLegacyRescue = true;
+                rescueCandidates.push(lsRaw);
+              }
+            } catch {
+              // ignore storage read error
+            }
+          }
+
+          const useIdsOnlyMode =
+            get().transactions.length > 0 ||
+            additiveQueue.length > 0 ||
+            rescueCandidates.length > 0;
+
+          // Phase 2: Fast IDs-only metadata sync (~1.5s, ~400KB) when local/queued data exists,
+          // or full paginated download (2000/page, max 2 concurrent) on a brand-new empty device.
+          currentStageLabel = 'Server se status check ho raha hai';
           set({
             syncProgress: {
               phase: 'downloading',
@@ -1148,7 +1176,9 @@ export const useUdhaarStore = create<UdhaarState>()(
             },
           });
 
-          const res = await fetchJsonWithTimeout('/api/sync?light=1&txLimit=2000');
+          const res = await fetchJsonWithTimeout(
+            useIdsOnlyMode ? '/api/sync?idsOnly=1' : '/api/sync?light=1&txLimit=2000'
+          );
           if (myEpoch !== syncEpoch) return;
           if (!res.ok) {
             let errMsg = `Sync failed (HTTP ${res.status})`;
@@ -1183,7 +1213,16 @@ export const useUdhaarStore = create<UdhaarState>()(
           let allServerTxs: Record<string, unknown>[] = Array.isArray(data.transactions)
             ? [...(data.transactions as Record<string, unknown>[])]
             : [];
-          if (data.hasMoreTransactions && typeof data.totalTransactions === 'number') {
+          const serverTxIdList: string[] = Array.isArray(data.txIds)
+            ? (data.txIds as unknown[]).map(String)
+            : [];
+          const serverPurgedTxIdsList: string[] = Array.isArray(data.purgedTxIds)
+            ? (data.purgedTxIds as unknown[]).map(String)
+            : [];
+          const serverMaxUpdatedAt: string | null =
+            typeof data.maxTxUpdatedAt === 'string' ? data.maxTxUpdatedAt : null;
+
+          if (!useIdsOnlyMode && data.hasMoreTransactions && typeof data.totalTransactions === 'number') {
             const totalTxs = Number(data.totalTransactions);
             const pageOffsets: number[] = [];
             for (let off = allServerTxs.length; off < totalTxs; off += 2000) {
@@ -1228,11 +1267,13 @@ export const useUdhaarStore = create<UdhaarState>()(
           const serverPartyIds = new Set<string>(
             (data.parties ?? []).map((p: Record<string, unknown>) => String(p.id))
           );
-          const serverTxIds = new Set<string>(
-            allServerTxs.map((t: Record<string, unknown>) => String(t.id))
-          );
+          const serverPurgedTxSet = new Set<string>(serverPurgedTxIdsList);
+          const serverTxIds = new Set<string>([
+            ...(useIdsOnlyMode ? serverTxIdList : allServerTxs.map((t) => String(t.id))),
+            ...serverPurgedTxIdsList,
+          ]);
           const purgedPartySet = new Set<string>(get().purgedPartyIds);
-          const purgedTxSet = new Set<string>(get().purgedTxIds);
+          const purgedTxSet = new Set<string>([...get().purgedTxIds, ...serverPurgedTxIdsList]);
 
           let localParties = get().parties;
           let localTransactions = markImportedTransactions(get().transactions, get().auditLogs);
@@ -1264,26 +1305,6 @@ export const useUdhaarStore = create<UdhaarState>()(
             }
           }
           for (const rid of queuedRemovedOpeningIds) purgedTxSet.add(rid);
-
-          // Rescue any pre-migration localStorage or IDB rescue entries BEFORE replacing with server snapshot
-          let hadLegacyRescue = false;
-          const rescueCandidates: string[] = [];
-          const idbRescueRaw = await readIdbRaw(LEGACY_RESCUE_KEY);
-          if (idbRescueRaw) {
-            hadLegacyRescue = true;
-            rescueCandidates.push(idbRescueRaw);
-          }
-          if (typeof window !== 'undefined') {
-            try {
-              const lsRaw = window.localStorage.getItem('udhaar_book_storage');
-              if (lsRaw) {
-                hadLegacyRescue = true;
-                rescueCandidates.push(lsRaw);
-              }
-            } catch {
-              // ignore storage read error
-            }
-          }
 
           if (rescueCandidates.length > 0 || queuedExtraParties.length > 0 || queuedExtraTxs.length > 0) {
             const seenPartyIds = new Set(localParties.map((p) => p.id));
@@ -1578,47 +1599,162 @@ export const useUdhaarStore = create<UdhaarState>()(
               };
             });
 
-          const activeServerPartyIds = new Set(parties.map((p) => p.id));
+          const activeServerPartyIds = new Set([
+            ...parties.map((p) => p.id),
+            ...uploadedParties.map((p) => p.id),
+          ]);
           const existingTxMap = new Map(get().transactions.map((t) => [t.id, t]));
-          const transactions: Transaction[] = (data.transactions ?? [])
-            .filter((t: Record<string, unknown>) => {
-              const id = String(t.id);
-              const reason = t.void_reason ? String(t.void_reason) : '';
-              return (
-                !purgedTxSet.has(id) &&
-                reason !== 'PURGED_FROM_UI' &&
-                activeServerPartyIds.has(String(t.party_id))
+          const mapServerTxRow = (t: Record<string, unknown>): Transaction => {
+            const prev = existingTxMap.get(String(t.id));
+            const rawSnap = (t.policy_snapshot as Record<string, unknown>) ?? {};
+            const mode = rawSnap._paymentMode as Transaction['paymentMode'] | undefined;
+            const voidReason = t.void_reason ? String(t.void_reason) : undefined;
+            const isArchivedVoid = Boolean(voidReason?.startsWith('ARCHIVED_VOID::'));
+            return {
+              id: String(t.id),
+              bookId: String(t.book_id),
+              partyId: String(t.party_id),
+              direction: t.direction as 'gave' | 'got',
+              amountPaise: Number(t.amount_paise),
+              entryDate: String(t.entry_date),
+              dueDate: String(t.due_date ?? t.entry_date),
+              interestFreeTill: String(t.interest_free_till ?? t.entry_date),
+              policySnapshot: (t.policy_snapshot as InterestPolicySnapshot) ?? DEFAULT_POLICY,
+              note: t.note ? String(t.note) : undefined,
+              billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : prev?.billPhotoUrl,
+              voiceNoteUrl: prev?.voiceNoteUrl,
+              paymentMode: mode ?? prev?.paymentMode,
+              isOpeningBalance: Boolean(t.is_opening_balance),
+              isImported: Boolean(rawSnap._isImported),
+              isVoid: Boolean(t.is_void),
+              voidReason,
+              archivedFromUi: voidReason === 'ARCHIVED_FROM_UI' || isArchivedVoid,
+              createdBy: 'Owner',
+              createdAt: String(t.created_at),
+            };
+          };
+
+          let transactions: Transaction[] = [];
+          if (useIdsOnlyMode) {
+            const txById = new Map<string, Transaction>();
+            for (const lt of remappedLocalTxs) {
+              if (
+                !purgedTxSet.has(lt.id) &&
+                !serverPurgedTxSet.has(lt.id) &&
+                activeServerPartyIds.has(lt.partyId)
+              ) {
+                txById.set(lt.id, lt);
+              }
+            }
+            for (const ut of uploadedTxs) {
+              txById.set(ut.id, ut);
+            }
+
+            const prevServerUpdatedAt = get().lastServerTxUpdatedAt;
+            if (prevServerUpdatedAt && serverMaxUpdatedAt && serverMaxUpdatedAt !== prevServerUpdatedAt) {
+              currentStageLabel = 'Server badlaav sync ho rahe hain';
+              const sinceRes = await fetchJsonWithTimeout(
+                `/api/sync?txSince=${encodeURIComponent(prevServerUpdatedAt)}`
               );
-            })
-            .map((t: Record<string, unknown>) => {
-              const prev = existingTxMap.get(String(t.id));
-              const rawSnap = (t.policy_snapshot as Record<string, unknown>) ?? {};
-              const mode = rawSnap._paymentMode as Transaction['paymentMode'] | undefined;
-              const voidReason = t.void_reason ? String(t.void_reason) : undefined;
-              const isArchivedVoid = Boolean(voidReason?.startsWith('ARCHIVED_VOID::'));
-              return {
-                id: String(t.id),
-                bookId: String(t.book_id),
-                partyId: String(t.party_id),
-                direction: t.direction as 'gave' | 'got',
-                amountPaise: Number(t.amount_paise),
-                entryDate: String(t.entry_date),
-                dueDate: String(t.due_date ?? t.entry_date),
-                interestFreeTill: String(t.interest_free_till ?? t.entry_date),
-                policySnapshot: (t.policy_snapshot as InterestPolicySnapshot) ?? DEFAULT_POLICY,
-                note: t.note ? String(t.note) : undefined,
-                billPhotoUrl: t.bill_photo_path ? String(t.bill_photo_path) : prev?.billPhotoUrl,
-                voiceNoteUrl: prev?.voiceNoteUrl,
-                paymentMode: mode ?? prev?.paymentMode,
-                isOpeningBalance: Boolean(t.is_opening_balance),
-                isImported: Boolean(rawSnap._isImported),
-                isVoid: Boolean(t.is_void),
-                voidReason,
-                archivedFromUi: voidReason === 'ARCHIVED_FROM_UI' || isArchivedVoid,
-                createdBy: 'Owner',
-                createdAt: String(t.created_at),
-              };
-            });
+              if (sinceRes.ok) {
+                const sinceJson = await sinceRes.json();
+                for (const row of (sinceJson?.transactions ?? []) as Record<string, unknown>[]) {
+                  const rid = String(row.id);
+                  const reason = row.void_reason ? String(row.void_reason) : '';
+                  if (
+                    reason === 'PURGED_FROM_UI' ||
+                    purgedTxSet.has(rid) ||
+                    !activeServerPartyIds.has(String(row.party_id))
+                  ) {
+                    txById.delete(rid);
+                  } else {
+                    txById.set(rid, mapServerTxRow(row));
+                  }
+                }
+              }
+            }
+
+            const missingOnLocalIds = serverTxIdList.filter(
+              (id) => !txById.has(id) && !purgedTxSet.has(id)
+            );
+            if (missingOnLocalIds.length > 0 && missingOnLocalIds.length <= 2000) {
+              currentStageLabel = `Missing ${missingOnLocalIds.length} entries load ho rahi hain`;
+              const byIdsRes = await fetchJsonWithTimeout('/api/sync', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  type: 'FETCH_TX_BY_IDS',
+                  payload: { ids: missingOnLocalIds },
+                }),
+              });
+              if (!byIdsRes.ok) {
+                throw new Error(`Delta fetch failed (HTTP ${byIdsRes.status})`);
+              }
+              const byIdsJson = await byIdsRes.json();
+              for (const row of (byIdsJson?.transactions ?? []) as Record<string, unknown>[]) {
+                const rid = String(row.id);
+                const reason = row.void_reason ? String(row.void_reason) : '';
+                if (
+                  reason !== 'PURGED_FROM_UI' &&
+                  !purgedTxSet.has(rid) &&
+                  activeServerPartyIds.has(String(row.party_id))
+                ) {
+                  txById.set(rid, mapServerTxRow(row));
+                }
+              }
+            } else if (missingOnLocalIds.length > 2000) {
+              const totalTxs = serverTxIdList.length;
+              const pageOffsets: number[] = [];
+              for (let off = 0; off < totalTxs; off += 2000) pageOffsets.push(off);
+              const fetchedAll: Record<string, unknown>[] = [];
+              for (let idx = 0; idx < pageOffsets.length; idx += 2) {
+                currentStageLabel = `Server entries load (${fetchedAll.length}/${totalTxs})`;
+                set({
+                  syncProgress: {
+                    phase: 'downloading',
+                    sent: fetchedAll.length,
+                    total: totalTxs,
+                    remaining: Math.max(0, totalTxs - fetchedAll.length),
+                    label: 'Server entries load ho rahi hain',
+                  },
+                });
+                const pairPages = await Promise.all(
+                  pageOffsets.slice(idx, idx + 2).map(async (off) => {
+                    const r = await fetchJsonWithTimeout(`/api/sync?txOnly=1&txOffset=${off}&txLimit=2000`);
+                    if (!r.ok) throw new Error(`Sync pagination failed (HTTP ${r.status})`);
+                    const pj = await r.json();
+                    return Array.isArray(pj?.transactions) ? (pj.transactions as Record<string, unknown>[]) : [];
+                  })
+                );
+                fetchedAll.push(...pairPages.flat());
+              }
+              txById.clear();
+              for (const row of fetchedAll) {
+                const rid = String(row.id);
+                const reason = row.void_reason ? String(row.void_reason) : '';
+                if (
+                  !purgedTxSet.has(rid) &&
+                  reason !== 'PURGED_FROM_UI' &&
+                  activeServerPartyIds.has(String(row.party_id))
+                ) {
+                  txById.set(rid, mapServerTxRow(row));
+                }
+              }
+            }
+            transactions = Array.from(txById.values());
+          } else {
+            transactions = (data.transactions ?? [])
+              .filter((t: Record<string, unknown>) => {
+                const id = String(t.id);
+                const reason = t.void_reason ? String(t.void_reason) : '';
+                return (
+                  !purgedTxSet.has(id) &&
+                  reason !== 'PURGED_FROM_UI' &&
+                  activeServerPartyIds.has(String(t.party_id))
+                );
+              })
+              .map(mapServerTxRow);
+          }
 
           const adjustments: Adjustment[] = (data.adjustments ?? []).map((a: Record<string, unknown>) => ({
             id: String(a.id),
@@ -1672,6 +1808,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             syncStatus: 'connected',
             syncError: null,
             syncProgress: null,
+            lastServerTxUpdatedAt: serverMaxUpdatedAt ?? get().lastServerTxUpdatedAt,
             syncJustCompleted: true,
             pendingSyncCount: currentPendingCount(),
             lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
@@ -2930,6 +3067,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         purgedTxIds: state.purgedTxIds,
         importedCsvHashes: state.importedCsvHashes,
         csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
+        lastServerTxUpdatedAt: state.lastServerTxUpdatedAt,
         autoSendMessage: state.autoSendMessage,
         autoSendDefaultV5: true,
         messageChannel: state.messageChannel,

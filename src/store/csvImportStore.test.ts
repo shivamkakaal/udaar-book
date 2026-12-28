@@ -212,7 +212,7 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
       const uploadedTxIds: string[] = [];
       globalThis.fetch = vi.fn(async (input, init) => {
         const url = String(input);
-        if (url.includes('/api/sync?light=1')) {
+        if (url.includes('/api/sync?idsOnly=1') || url.includes('/api/sync?light=1')) {
           return new Response(
             JSON.stringify({
               books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
@@ -226,6 +226,8 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
                 },
               ],
               transactions: [],
+              txIds: [],
+              purgedTxIds: [],
               adjustments: [],
               totalTransactions: 0,
               hasMoreTransactions: false,
@@ -304,7 +306,7 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
       const postedTxIds = new Set<string>();
       globalThis.fetch = vi.fn(async (input, init) => {
         const url = String(input);
-        if (url.includes('/api/sync?light=1')) {
+        if (url.includes('/api/sync?idsOnly=1') || url.includes('/api/sync?light=1')) {
           return new Response(
             JSON.stringify({
               books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
@@ -317,15 +319,8 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
                   phone: '9876543210',
                 },
               ],
-              transactions: serverIds.map((id) => ({
-                id,
-                book_id: 'book-pgs',
-                party_id: pId,
-                direction: 'gave',
-                amount_paise: 1000,
-                entry_date: '2026-10-10',
-                created_at: '2026-12-28T18:57:00.000Z',
-              })),
+              txIds: serverIds,
+              purgedTxIds: [],
               adjustments: [],
               totalTransactions: serverIds.length,
               hasMoreTransactions: false,
@@ -335,6 +330,23 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
         }
         if (url.endsWith('/api/sync') && init?.method === 'POST') {
           const body = JSON.parse(String(init.body ?? '{}'));
+          if (body?.type === 'FETCH_TX_BY_IDS') {
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                transactions: serverIds.map((id) => ({
+                  id,
+                  book_id: 'book-pgs',
+                  party_id: pId,
+                  direction: 'gave',
+                  amount_paise: 1000,
+                  entry_date: '2026-10-10',
+                  created_at: '2026-12-28T18:57:00.000Z',
+                })),
+              }),
+              { status: 200 }
+            );
+          }
           const txs = body?.payload?.transactions ?? [];
           postedBatchCounts.push(txs.length);
           for (const t of txs) postedTxIds.add(t.id);

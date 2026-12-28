@@ -9,8 +9,8 @@ export function ServiceWorkerRegistrar() {
       const onControllerChange = () => {
         if (!hadController) return;
         try {
-          if (!sessionStorage.getItem('sw_upgraded_v19')) {
-            sessionStorage.setItem('sw_upgraded_v19', '1');
+          if (!sessionStorage.getItem('sw_upgraded_v20')) {
+            sessionStorage.setItem('sw_upgraded_v20', '1');
             window.location.reload();
           }
         } catch {
