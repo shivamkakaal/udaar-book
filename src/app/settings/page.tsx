@@ -168,30 +168,32 @@ function SettingsForm({ book }: { book: Book }) {
             className="h-4 w-4 accent-emerald-600"
           />
         </label>
-        <div>
-          <div className="text-xs text-slate-600 mb-1.5">Default Channel</div>
-          <div className="grid grid-cols-2 gap-2">
-            {(['whatsapp', 'sms'] as const).map((ch) => (
-              <button
-                key={ch}
-                type="button"
-                onClick={() =>
-                  setMessageSettings({
-                    autoSendMessage,
-                    messageChannel: ch,
-                  })
-                }
-                className={`py-2 rounded-lg text-xs font-semibold border ${
-                  messageChannel === ch
-                    ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
-                    : 'border-slate-200 text-slate-600 bg-white'
-                }`}
-              >
-                {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
-              </button>
-            ))}
+        {autoSendMessage && (
+          <div>
+            <div className="text-xs text-slate-600 mb-1.5">Default Channel</div>
+            <div className="grid grid-cols-2 gap-2">
+              {(['whatsapp', 'sms'] as const).map((ch) => (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() =>
+                    setMessageSettings({
+                      autoSendMessage,
+                      messageChannel: ch,
+                    })
+                  }
+                  className={`py-2 rounded-lg text-xs font-semibold border ${
+                    messageChannel === ch
+                      ? 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                      : 'border-slate-200 text-slate-600 bg-white'
+                  }`}
+                >
+                  {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
         <p
           className={`text-[11px] font-medium ${
             autoSendMessage ? 'text-emerald-700' : 'text-slate-500'

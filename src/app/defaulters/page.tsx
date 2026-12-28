@@ -73,6 +73,7 @@ function DefaultersContent() {
 
   const defaulters = useMemo(() => {
     const filtered = allPendingCustomers.filter(({ trust }) => {
+      if (trust.pendingDays <= 0) return false;
       if (bucketFilter === 'all') return true;
       return trust.ageingByEntry[bucketFilter] > 0;
     });
@@ -403,7 +404,7 @@ function DefaultersContent() {
             })
           )}
         </div>
-        <div className="h-24" aria-hidden="true" />
+        <div className="h-32 shrink-0" aria-hidden="true" />
       </div>
 
       <BottomNav />

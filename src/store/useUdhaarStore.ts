@@ -149,6 +149,17 @@ export function resolvePartyPolicy(
   };
 }
 
+export function resolveEffectiveTxPolicy(
+  tx: Pick<Transaction, 'isOpeningBalance' | 'policySnapshot'>,
+  bookPolicy: InterestPolicySnapshot,
+  partyOverride?: Partial<InterestPolicySnapshot> | null
+): InterestPolicySnapshot {
+  if (tx.isOpeningBalance) {
+    return resolvePartyPolicy(bookPolicy, partyOverride);
+  }
+  return tx.policySnapshot;
+}
+
 const DEFAULT_POLICY: InterestPolicySnapshot = {
   interestEnabled: true,
   graceValue: 30,
@@ -1306,9 +1317,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         const book = state.books.find((b) => b.id === bookId) ?? state.books[0];
         const party = state.parties.find((p) => p.id === partyId);
         const resolvedPartyPolicy = resolvePartyPolicy(book.defaultPolicy, party?.interestOverride);
-        const effectivePolicy: InterestPolicySnapshot = isOpeningBalance
-          ? { ...resolvedPartyPolicy, interestEnabled: false }
-          : resolvedPartyPolicy;
+        const effectivePolicy: InterestPolicySnapshot = resolvedPartyPolicy;
 
         const resolvedDueDate =
           dueDate ||
@@ -1661,19 +1670,30 @@ export const useUdhaarStore = create<UdhaarState>()(
           };
         }
 
+        const book = state.books.find((b) => b.id === party.bookId) ?? state.books[0];
         const creditDir = party.type === 'customer' ? 'gave' : 'got';
         const paymentDir = party.type === 'customer' ? 'got' : 'gave';
 
         const creditEntries: CreditEntry[] = activeTxs
           .filter((t) => t.direction === creditDir)
-          .map((t) => ({
-            id: t.id,
-            principalPaise: t.amountPaise,
-            entryDate: t.entryDate,
-            dueDate: t.dueDate,
-            interestFreeTill: t.interestFreeTill,
-            policy: t.policySnapshot,
-          }));
+          .map((t) => {
+            const effPolicy = resolveEffectiveTxPolicy(
+              t,
+              book.defaultPolicy,
+              party.interestOverride
+            );
+            const effInterestFreeTill = t.isOpeningBalance
+              ? computeInterestFreeTill(t.entryDate, t.dueDate, effPolicy)
+              : t.interestFreeTill;
+            return {
+              id: t.id,
+              principalPaise: t.amountPaise,
+              entryDate: t.entryDate,
+              dueDate: t.dueDate,
+              interestFreeTill: effInterestFreeTill,
+              policy: effPolicy,
+            };
+          });
 
         const paymentEvents: PaymentEvent[] = activeTxs
           .filter((t) => t.direction === paymentDir)

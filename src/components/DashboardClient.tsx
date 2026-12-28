@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -77,6 +77,8 @@ export function DashboardClient() {
   const [tab, setTab] = useState<'all' | 'you_get' | 'you_give' | 'settled' | 'overdue' | 'archived'>('all');
   const [showAddParty, setShowAddParty] = useState(false);
   const [showAddBook, setShowAddBook] = useState(false);
+  const [isSavingParty, setIsSavingParty] = useState(false);
+  const savingPartyRef = useRef(false);
 
   useEffect(() => {
     setModalOpen(showAddParty || showAddBook);
@@ -190,6 +192,8 @@ export function DashboardClient() {
   }, [parties, activeBook.id, newName]);
 
   const openAddPartyModal = () => {
+    savingPartyRef.current = false;
+    setIsSavingParty(false);
     setDuplicateConfirmed(false);
     setNewInterestEnabled(false);
     setNewGraceDays(String(activeBook.defaultPolicy.graceValue));
@@ -199,9 +203,12 @@ export function DashboardClient() {
 
   const handleAddParty = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPartyRef.current) return;
     const cleanPhone = newPhone.replace(/\D/g, '');
     if (!newName.trim() || cleanPhone.length !== 10) return;
     if (duplicateNameParty && !duplicateConfirmed) return;
+    savingPartyRef.current = true;
+    setIsSavingParty(true);
     const openingPaise = newOpeningRs ? Math.round((Number(newOpeningRs) || 0) * 100) : 0;
     const newId = addParty({
       bookId: activeBook.id,
@@ -569,14 +576,14 @@ export function DashboardClient() {
             );
           })
         )}
-        <div className="h-32" aria-hidden="true" />
+        <div className="h-36 shrink-0" aria-hidden="true" />
       </div>
 
-      {/* Bottom Docked Add Customer Bar (leaves wide space on right for Glodu above BottomNav) */}
-      <div className="fixed bottom-[59px] left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-2.5 pr-24">
+      {/* Bottom Docked Add Customer Bar (leaves wide corner slot on right for Glodu above BottomNav) */}
+      <div className="fixed bottom-[59px] left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur border-t border-slate-200 pl-3 pr-20 py-2 flex items-center">
         <button
           onClick={openAddPartyModal}
-          className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl shadow-sm font-bold text-sm transition-transform active:scale-95"
+          className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl shadow-sm font-bold text-sm transition-transform active:scale-95"
         >
           <UserPlus className="h-4 w-4" />
           <span>Add Customer</span>
@@ -902,10 +909,11 @@ export function DashboardClient() {
               )}
               <button
                 type="submit"
-                className="w-full bg-teal-700 hover:bg-teal-800 text-white py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-1.5"
+                disabled={isSavingParty}
+                className="w-full bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white py-2.5 rounded-xl font-semibold text-sm flex items-center justify-center gap-1.5"
               >
                 <Plus className="h-4 w-4" />
-                Save Party
+                {isSavingParty ? 'Save ho raha hai...' : 'Save Party'}
               </button>
             </form>
           </div>

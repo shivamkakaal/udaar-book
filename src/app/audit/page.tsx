@@ -215,7 +215,7 @@ function AuditContent() {
             )}
           </>
         )}
-        <div className="h-24" aria-hidden="true" />
+        <div className="h-32 shrink-0" aria-hidden="true" />
       </div>
 
       {confirmPurge && (

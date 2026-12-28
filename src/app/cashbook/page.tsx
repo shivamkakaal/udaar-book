@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Wallet, Plus, Trash2, X } from 'lucide-react';
 import { useUdhaarStore } from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN, todayIST } from '@/lib/format';
@@ -39,6 +39,8 @@ export default function CashbookPage() {
   const [category, setCategory] = useState(expenseCategories[0] ?? 'Other');
   const [newCategory, setNewCategory] = useState('');
   const [note, setNote] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const bookEntries = useMemo(
     () => cashbookEntries.filter((e) => e.bookId === activeBookId),
@@ -90,8 +92,11 @@ export default function CashbookPage() {
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingRef.current) return;
     const paise = Math.round((Number(amountRs) || 0) * 100);
     if (!modalKind || paise <= 0) return;
+    savingRef.current = true;
+    setIsSaving(true);
 
     let resolvedCategory = category;
     if (modalKind === 'expense' && newCategory.trim()) {
@@ -108,11 +113,12 @@ export default function CashbookPage() {
       category: modalKind === 'expense' ? resolvedCategory : undefined,
       note: note.trim() || undefined,
     });
-
     setAmountRs('');
-    setNote('');
     setNewCategory('');
+    setNote('');
     setModalKind(null);
+    setIsSaving(false);
+    savingRef.current = false;
   };
 
   return (
@@ -295,31 +301,41 @@ export default function CashbookPage() {
             ))}
           </div>
         )}
-        <div className="h-28" aria-hidden="true" />
+        <div className="h-36 shrink-0" aria-hidden="true" />
       </div>
 
-      {/* Action Buttons above BottomNav */}
-      <div className="fixed bottom-16 left-1/2 z-30 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 px-3 py-2.5 grid grid-cols-3 gap-2">
+      {/* Action Buttons above BottomNav (reserves right slot for Glodu) */}
+      <div className="fixed bottom-[59px] left-1/2 z-30 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 pl-3 pr-20 py-2 grid grid-cols-3 gap-1.5">
         <button
-          onClick={() => setModalKind('in')}
-          className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1"
+          onClick={() => {
+            savingRef.current = false;
+            setIsSaving(false);
+            setModalKind('in');
+          }}
+          className="py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
         >
-          <Plus className="h-3.5 w-3.5" /> Cash IN
-        </button>
-        <button
-          onClick={() => setModalKind('out')}
-          className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1"
-        >
-          <Plus className="h-3.5 w-3.5" /> Cash OUT
+          <Plus className="h-3.5 w-3.5 shrink-0" /> Cash IN
         </button>
         <button
           onClick={() => {
+            savingRef.current = false;
+            setIsSaving(false);
+            setModalKind('out');
+          }}
+          className="py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+        >
+          <Plus className="h-3.5 w-3.5 shrink-0" /> Cash OUT
+        </button>
+        <button
+          onClick={() => {
+            savingRef.current = false;
+            setIsSaving(false);
             setCategory(expenseCategories[0] ?? 'Other');
             setModalKind('expense');
           }}
-          className="py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1"
+          className="py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
         >
-          <Plus className="h-3.5 w-3.5" /> Kharcha
+          <Plus className="h-3.5 w-3.5 shrink-0" /> Kharcha
         </button>
       </div>
 
@@ -412,9 +428,10 @@ export default function CashbookPage() {
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-sm"
+                disabled={isSaving}
+                className="w-full py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl font-bold text-sm"
               >
-                Save
+                {isSaving ? 'Save ho raha hai...' : 'Save'}
               </button>
             </form>
           </div>

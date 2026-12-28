@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useState, useMemo, useEffect } from 'react';
+import { Suspense, useState, useMemo, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -29,7 +29,7 @@ import {
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { useUdhaarStore, resolvePartyPolicy } from '@/store/useUdhaarStore';
+import { useUdhaarStore, resolvePartyPolicy, resolveEffectiveTxPolicy } from '@/store/useUdhaarStore';
 import { PromiseDateInput } from '@/components/PromiseDateInput';
 import {
   formatRupees,
@@ -46,7 +46,7 @@ import {
   MessageLanguage,
   resolveUpiId,
 } from '@/lib/format';
-import { computeLedgerInterest, addDays } from '@/lib/interest/engine';
+import { computeLedgerInterest, computeInterestFreeTill, addDays } from '@/lib/interest/engine';
 import { CreditEntry, EntryInterestState, PaymentEvent, WaiverEvent } from '@/lib/interest/types';
 import { computeTrustScore } from '@/lib/trustScore';
 
@@ -99,6 +99,21 @@ function PartyLedgerContent() {
   const [isNoteFocused, setIsNoteFocused] = useState(false);
   const [limitConfirmed, setLimitConfirmed] = useState(false);
   const [limitOverrideReason, setLimitOverrideReason] = useState('');
+  const [isSavingEntry, setIsSavingEntry] = useState(false);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [isSavingPartyEdit, setIsSavingPartyEdit] = useState(false);
+  const savingEntryRef = useRef(false);
+  const savingEditRef = useRef(false);
+  const savingPartyEditRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noteBlurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (noteBlurTimerRef.current) clearTimeout(noteBlurTimerRef.current);
+    };
+  }, []);
 
   const [reminderModal, setReminderModal] = useState(false);
   const [reminderDraft, setReminderDraft] = useState('');
@@ -198,11 +213,6 @@ function PartyLedgerContent() {
     };
   }, [hydrateFromServer, id]);
 
-  const balance = useMemo(
-    () => (party ? getPartyBalance(party.id) : null),
-    [party, getPartyBalance, transactions, adjustments]
-  );
-
   const partyTxs = useMemo(
     () =>
       transactions
@@ -242,14 +252,20 @@ function PartyLedgerContent() {
 
     const creditEntries: CreditEntry[] = activeTxs
       .filter((t) => t.direction === creditDir)
-      .map((t) => ({
-        id: t.id,
-        principalPaise: t.amountPaise,
-        entryDate: t.entryDate,
-        dueDate: t.dueDate,
-        interestFreeTill: t.interestFreeTill,
-        policy: t.policySnapshot,
-      }));
+      .map((t) => {
+        const effPolicy = resolveEffectiveTxPolicy(t, book.defaultPolicy, party.interestOverride);
+        const effGraceTill = t.isOpeningBalance
+          ? computeInterestFreeTill(t.entryDate, t.dueDate, effPolicy)
+          : t.interestFreeTill;
+        return {
+          id: t.id,
+          principalPaise: t.amountPaise,
+          entryDate: t.entryDate,
+          dueDate: t.dueDate,
+          interestFreeTill: effGraceTill,
+          policy: effPolicy,
+        };
+      });
     const paymentEvents: PaymentEvent[] = activeTxs
       .filter((t) => t.direction === paymentDir)
       .map((t) => ({ id: t.id, date: t.entryDate, amountPaise: t.amountPaise }));
@@ -269,7 +285,7 @@ function PartyLedgerContent() {
       map.set(st.entryId, st);
     }
     return map;
-  }, [party, partyTxs, adjustments]);
+  }, [party, partyTxs, adjustments, book.defaultPolicy]);
 
   const partyMessageLogs = useMemo(
     () =>
@@ -312,6 +328,8 @@ function PartyLedgerContent() {
       active = false;
     };
   }, [requestMoneyModal, upiDeepLink]);
+
+  const balance = party ? getPartyBalance(party.id) : null;
 
   if (!party || !balance) {
     return (
@@ -397,7 +415,33 @@ function PartyLedgerContent() {
     }
   };
 
+  const handleTextFocus = () => {
+    if (noteBlurTimerRef.current) {
+      clearTimeout(noteBlurTimerRef.current);
+      noteBlurTimerRef.current = null;
+    }
+    setIsNoteFocused(true);
+  };
+
+  const handleTextBlur = () => {
+    if (noteBlurTimerRef.current) clearTimeout(noteBlurTimerRef.current);
+    // Slight delay keeps SAVE button stationary during the tap/click so 1 tap submits immediately
+    noteBlurTimerRef.current = setTimeout(() => {
+      setIsNoteFocused(false);
+    }, 180);
+  };
+
   const openEntryModal = (dir: 'gave' | 'got') => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (noteBlurTimerRef.current) {
+      clearTimeout(noteBlurTimerRef.current);
+      noteBlurTimerRef.current = null;
+    }
+    savingEntryRef.current = false;
+    setIsSavingEntry(false);
     setSendWa(useUdhaarStore.getState().autoSendMessage);
     setCalcExpr('');
     setCalcMemory(0);
@@ -415,6 +459,7 @@ function PartyLedgerContent() {
 
   const handleSaveEntry = (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingEntryRef.current) return;
     const fallbackEval = calcExpr
       ? evaluateCalcExpr(calcExpr.replace(/[+\-*/×÷]+$/, ''))
       : null;
@@ -426,6 +471,9 @@ function PartyLedgerContent() {
         : 0;
     if (!entryModal || resolvedAmountPaise <= 0) return;
     if (wouldExceedLimit && !limitConfirmed) return;
+
+    savingEntryRef.current = true;
+    setIsSavingEntry(true);
 
     const direction = entryModal;
     const tx = addTransaction({
@@ -469,16 +517,21 @@ function PartyLedgerContent() {
       }
     }
 
-    setAmountRs('');
-    setCalcExpr('');
-    setCalcMemory(0);
-    setIsNoteFocused(false);
-    setNote('');
-    setBillPhotoUrl(undefined);
-    setVoiceNoteUrl(undefined);
-    setLimitConfirmed(false);
-    setLimitOverrideReason('');
-    setEntryModal(null);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      setAmountRs('');
+      setCalcExpr('');
+      setCalcMemory(0);
+      setIsNoteFocused(false);
+      setNote('');
+      setBillPhotoUrl(undefined);
+      setVoiceNoteUrl(undefined);
+      setLimitConfirmed(false);
+      setLimitOverrideReason('');
+      setEntryModal(null);
+      setIsSavingEntry(false);
+      savingEntryRef.current = false;
+    }, 180);
   };
 
   const handleSaveWaiver = (e: React.FormEvent) => {
@@ -673,6 +726,8 @@ function PartyLedgerContent() {
           <div className="flex items-center gap-1.5">
             <button
               onClick={() => {
+                savingPartyEditRef.current = false;
+                setIsSavingPartyEdit(false);
                 setEpName(party.name);
                 setEpPhone(party.phone);
                 setEpAddress(party.address ?? '');
@@ -975,12 +1030,16 @@ function PartyLedgerContent() {
                 )}
                 {tx.direction === 'gave' && !tx.isVoid && (() => {
                   const st = entryInterestMap.get(tx.id);
+                  const effTxPolicy = resolveEffectiveTxPolicy(tx, book.defaultPolicy, party.interestOverride);
+                  const effGraceTill = tx.isOpeningBalance
+                    ? computeInterestFreeTill(tx.entryDate, tx.dueDate, effTxPolicy)
+                    : tx.interestFreeTill;
                   return (
                     <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
                       <p>
-                        Grace till: {formatDateIN(tx.interestFreeTill)} •{' '}
-                        {tx.policySnapshot.interestEnabled
-                          ? `${tx.policySnapshot.ratePercent}%/${tx.policySnapshot.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
+                        Grace till: {formatDateIN(effGraceTill)} •{' '}
+                        {effTxPolicy.interestEnabled
+                          ? `${effTxPolicy.ratePercent}%/${effTxPolicy.ratePeriod === 'monthly' ? 'mo' : 'yr'}`
                           : '0%'}
                       </p>
                       {st && (
@@ -1025,6 +1084,8 @@ function PartyLedgerContent() {
                   <div className="mt-1 flex items-center justify-end gap-1">
                     <button
                       onClick={() => {
+                        savingEditRef.current = false;
+                        setIsSavingEdit(false);
                         setEditingTxId(tx.id);
                         setEditAmountRs(String(tx.amountPaise / 100));
                         setEditDate(tx.entryDate);
@@ -1098,21 +1159,23 @@ function PartyLedgerContent() {
           ))}
         </div>
       )}
-      <div className="h-32 print:hidden" aria-hidden="true" />
+      <div className="h-36 shrink-0 print:hidden" aria-hidden="true" />
 
-      {/* Bottom Action Bar: Paise Diye / Paise Mile */}
-      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 p-3 grid grid-cols-2 gap-3 print:hidden">
+      {/* Bottom Action Bar: Paise Diye / Paise Mile (leaves right slot for Glodu) */}
+      <div className="fixed bottom-0 left-1/2 z-40 w-full max-w-md -translate-x-1/2 bg-white border-t border-slate-200 pl-3 pr-20 py-2.5 grid grid-cols-2 gap-2 print:hidden">
         <button
           onClick={() => openEntryModal('gave')}
-          className="py-3.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
+          className="py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-extrabold text-xs shadow-sm active:scale-[0.98] leading-tight"
         >
-          Paise Diye (You Gave)
+          <div>Paise Diye</div>
+          <div className="text-[10px] font-semibold text-rose-100">(You Gave)</div>
         </button>
         <button
           onClick={() => openEntryModal('got')}
-          className="py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-sm shadow-sm active:scale-[0.98]"
+          className="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-extrabold text-xs shadow-sm active:scale-[0.98] leading-tight"
         >
-          Paise Mile (You Got)
+          <div>Paise Mile</div>
+          <div className="text-[10px] font-semibold text-emerald-100">(You Got)</div>
         </button>
       </div>
 
@@ -1302,8 +1365,8 @@ function PartyLedgerContent() {
                       type="text"
                       value={limitOverrideReason}
                       onChange={(e) => setLimitOverrideReason(e.target.value)}
-                      onFocus={() => setIsNoteFocused(true)}
-                      onBlur={() => setIsNoteFocused(false)}
+                      onFocus={handleTextFocus}
+                      onBlur={handleTextBlur}
                       placeholder="Reason (optional)..."
                       className="w-full px-2 py-1 border border-rose-200 rounded-lg text-[11px] bg-white"
                     />
@@ -1316,8 +1379,8 @@ function PartyLedgerContent() {
                     type="text"
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
-                    onFocus={() => setIsNoteFocused(true)}
-                    onBlur={() => setIsNoteFocused(false)}
+                    onFocus={handleTextFocus}
+                    onBlur={handleTextBlur}
                     placeholder="Items, bill no., quantity"
                     aria-label="Note or description"
                     className="w-full pl-3 pr-9 py-2 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:border-teal-600"
@@ -1426,8 +1489,8 @@ function PartyLedgerContent() {
                   </div>
                 )}
 
-                {/* Message Option (Default ON) + WhatsApp / SMS */}
-                <div className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
+                {/* Message Option (Default ON) + WhatsApp / SMS (only shown when checked) */}
+                <div className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2 min-h-[38px]">
                   <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1437,22 +1500,24 @@ function PartyLedgerContent() {
                     />
                     <span>Message bhejein</span>
                   </label>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] shrink-0">
-                    {(['whatsapp', 'sms'] as const).map((ch) => (
-                      <button
-                        key={ch}
-                        type="button"
-                        onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
-                        className={`px-2 py-0.5 rounded-md font-bold ${
-                          messageChannel === ch
-                            ? 'bg-emerald-600 text-white'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
-                      </button>
-                    ))}
-                  </div>
+                  {sendWa && (
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] shrink-0">
+                      {(['whatsapp', 'sms'] as const).map((ch) => (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => setMessageSettings({ autoSendMessage, messageChannel: ch })}
+                          className={`px-2 py-0.5 rounded-md font-bold ${
+                            messageChannel === ch
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600'
+                          }`}
+                        >
+                          {ch === 'whatsapp' ? 'WhatsApp' : 'SMS'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1461,24 +1526,29 @@ function PartyLedgerContent() {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="submit"
-                    disabled={!canSaveEntry}
+                    disabled={!canSaveEntry || isSavingEntry}
+                    onMouseDown={(e) => e.preventDefault()}
                     className={`flex-1 py-2.5 rounded-xl font-extrabold text-sm transition-colors ${
-                      !canSaveEntry
+                      !canSaveEntry || isSavingEntry
                         ? isGave
-                          ? 'bg-rose-200 text-rose-400 cursor-not-allowed'
-                          : 'bg-emerald-200 text-emerald-500 cursor-not-allowed'
+                          ? 'bg-rose-200 text-rose-500 cursor-not-allowed'
+                          : 'bg-emerald-200 text-emerald-600 cursor-not-allowed'
                         : isGave
                         ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-sm'
                         : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
                     }`}
                   >
-                    SAVE
+                    {isSavingEntry ? 'Save ho raha hai...' : 'SAVE'}
                   </button>
                   {isNoteFocused && (
                     <button
                       type="button"
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
+                        if (noteBlurTimerRef.current) {
+                          clearTimeout(noteBlurTimerRef.current);
+                          noteBlurTimerRef.current = null;
+                        }
                         setIsNoteFocused(false);
                         if (document.activeElement instanceof HTMLElement) {
                           document.activeElement.blur();
@@ -1608,8 +1678,11 @@ function PartyLedgerContent() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (savingEditRef.current) return;
                 const paise = Math.round((Number(editAmountRs) || 0) * 100);
                 if (paise <= 0 || !editDate) return;
+                savingEditRef.current = true;
+                setIsSavingEdit(true);
                 editTransaction(editingTxId, {
                   amountPaise: paise,
                   entryDate: editDate,
@@ -1617,6 +1690,8 @@ function PartyLedgerContent() {
                   billPhotoUrl: editBillPhotoUrl,
                 });
                 setEditingTxId(null);
+                setIsSavingEdit(false);
+                savingEditRef.current = false;
               }}
               className="space-y-3"
             >
@@ -1677,9 +1752,10 @@ function PartyLedgerContent() {
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl font-semibold text-sm"
+                disabled={isSavingEdit}
+                className="w-full py-2.5 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white rounded-xl font-semibold text-sm"
               >
-                Update Entry
+                {isSavingEdit ? 'Save ho raha hai...' : 'Update Entry'}
               </button>
             </form>
           </div>
@@ -1767,8 +1843,11 @@ function PartyLedgerContent() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (savingPartyEditRef.current) return;
                 const cleanPhone = epPhone.replace(/\D/g, '');
                 if (!epName.trim() || cleanPhone.length !== 10) return;
+                savingPartyEditRef.current = true;
+                setIsSavingPartyEdit(true);
                 editParty(party.id, {
                   name: epName.trim(),
                   phone: cleanPhone,
@@ -1794,6 +1873,8 @@ function PartyLedgerContent() {
                   messageLanguage: epLang,
                 });
                 setEditPartyModal(false);
+                setIsSavingPartyEdit(false);
+                savingPartyEditRef.current = false;
               }}
               className="space-y-3"
             >
@@ -1950,9 +2031,10 @@ function PartyLedgerContent() {
               </div>
               <button
                 type="submit"
-                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-semibold text-sm"
+                disabled={isSavingPartyEdit}
+                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl font-semibold text-sm"
               >
-                Save Changes
+                {isSavingPartyEdit ? 'Save ho raha hai...' : 'Save Changes'}
               </button>
             </form>
 

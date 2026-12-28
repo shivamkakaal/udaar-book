@@ -259,4 +259,25 @@ describe('Udhaar Book Interest Engine - 8 Worked Examples (PRD 6.4)', () => {
     expect(st.netInterestPaise).toBe(0);
     expect(st.outstandingPrincipalPaise).toBe(0);
   });
+
+  it('accrues configured monthly rate on opening balance after grace period', () => {
+    const policy3Pct: InterestPolicySnapshot = {
+      ...basePolicy,
+      graceValue: 30,
+      graceUnit: 'days',
+      ratePercent: 3,
+      ratePeriod: 'monthly',
+    };
+    const openingEntry: CreditEntry = {
+      id: 'opening-1',
+      principalPaise: 10_000_00,
+      entryDate: '2026-01-01',
+      dueDate: '2026-01-31',
+      interestFreeTill: '2026-01-31',
+      policy: policy3Pct,
+    };
+    const [st] = computeLedgerInterest([openingEntry], [], [], '2026-03-02'); // 30 days after grace
+    expect(st.accruedInterestPaise).toBe(300_00); // Rs 300 (3% of Rs 10,000)
+    expect(st.totalDuePaise).toBe(10_300_00);
+  });
 });
