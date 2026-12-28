@@ -155,7 +155,7 @@ function SettingsForm({ book }: { book: Book }) {
           Message Option (Entry ke baad)
         </h2>
         <label className="flex items-center justify-between text-sm font-medium text-slate-800">
-          <span>Har entry ke baad message bhejo</span>
+          <span>Entry ke baad customer ko message bhejein</span>
           <input
             type="checkbox"
             checked={autoSendMessage}

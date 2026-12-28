@@ -362,7 +362,7 @@ function PartyLedgerContent() {
   };
 
   const openEntryModal = (dir: 'gave' | 'got') => {
-    setSendWa(true);
+    setSendWa(useUdhaarStore.getState().autoSendMessage);
     setShowCalculator(false);
     setCalcExpr('');
     if (dir === 'got') {
@@ -1288,7 +1288,7 @@ function PartyLedgerContent() {
                       onChange={(e) => setSendWa(e.target.checked)}
                       className="rounded accent-emerald-600 h-4 w-4"
                     />
-                    Entry ke baad message bhejein
+                    Entry ke baad customer ko message bhejein
                   </span>
                   <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
                     {(['whatsapp', 'sms'] as const).map((ch) => (

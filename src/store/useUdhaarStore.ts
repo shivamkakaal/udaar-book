@@ -542,7 +542,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             policy: activeBook.defaultPolicy,
             upiId: activeBook.upiId,
             reminderSchedule: activeBook.reminderSchedule ?? DEFAULT_REMINDER_SCHEDULE,
-            messageSettings: { autoSendMessage, messageChannel },
+            messageSettings: { autoSendMessage, messageChannel, v: 2 },
           });
         }
       },
@@ -727,7 +727,7 @@ export const useUdhaarStore = create<UdhaarState>()(
 
           const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));
           let serverMessageSettings:
-            | { autoSendMessage?: boolean; messageChannel?: MessageChannel }
+            | { autoSendMessage?: boolean; messageChannel?: MessageChannel; v?: number }
             | undefined;
           const books: Book[] = data.books.map((b: Record<string, unknown>, idx: number) => {
             const id = String(b.id);
@@ -742,6 +742,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               serverMessageSettings = _messageSettings as {
                 autoSendMessage?: boolean;
                 messageChannel?: MessageChannel;
+                v?: number;
               };
             }
             const serverSchedule = _reminderSchedule as ReminderSchedule | undefined;
@@ -889,7 +890,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             parties: finalParties,
             transactions: finalTransactions,
             adjustments,
-            ...(serverMessageSettings
+            ...(serverMessageSettings && serverMessageSettings.v === 2
               ? {
                   autoSendMessage: Boolean(serverMessageSettings.autoSendMessage),
                   messageChannel:
@@ -995,6 +996,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             messageSettings: {
               autoSendMessage: get().autoSendMessage,
               messageChannel: get().messageChannel,
+              v: 2,
             },
           },
           audit
@@ -1037,6 +1039,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               messageSettings: {
                 autoSendMessage: get().autoSendMessage,
                 messageChannel: get().messageChannel,
+                v: 2,
               },
             },
             audit
