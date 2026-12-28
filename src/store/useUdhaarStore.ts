@@ -1,6 +1,14 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { idbPersistStorage } from '@/lib/idbStorage';
+import {
+  idbPersistStorage,
+  IDB_QUEUE_KEY,
+  LEGACY_RESCUE_KEY,
+  readIdbRaw,
+  removeIdbRaw,
+  safeLocalRemove,
+  writeIdbRaw,
+} from '@/lib/idbStorage';
 import {
   computeInterestFreeTill,
   computeLedgerInterest,
@@ -565,29 +573,70 @@ function markImportedTransactions(txs: Transaction[], auditLogs: AuditLog[]): Tr
   return changed ? next : txs;
 }
 
+let idbOverflowQueueCache: QueuedSyncItem[] = [];
+
 export function readOfflineQueue(): QueuedSyncItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
-    if (!raw) return [];
+    if (!raw) return idbOverflowQueueCache;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed : idbOverflowQueueCache;
   } catch {
-    return [];
+    return idbOverflowQueueCache;
   }
+}
+
+async function readAllOfflineQueue(): Promise<QueuedSyncItem[]> {
+  if (typeof window === 'undefined') return [];
+  const lsQueue = (() => {
+    try {
+      const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as QueuedSyncItem[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  const idbRaw = await readIdbRaw(IDB_QUEUE_KEY);
+  let idbQueue: QueuedSyncItem[] = [];
+  if (idbRaw) {
+    try {
+      const parsed = JSON.parse(idbRaw);
+      if (Array.isArray(parsed)) idbQueue = parsed as QueuedSyncItem[];
+    } catch {
+      // ignore corrupted queue
+    }
+  }
+  if (idbQueue.length > 0 && lsQueue.length > 0) {
+    return coalesceSyncQueue([...idbQueue, ...lsQueue], 200, 250);
+  }
+  return idbQueue.length > 0 ? idbQueue : lsQueue.length > 0 ? lsQueue : idbOverflowQueueCache;
 }
 
 function writeOfflineQueue(queue: QueuedSyncItem[]) {
   if (typeof window === 'undefined') return;
-  try {
-    if (queue.length === 0) {
-      localStorage.removeItem(OFFLINE_QUEUE_KEY);
-    } else {
-      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(queue));
-    }
-  } catch {
-    // Ignore storage quota errors
+  if (queue.length === 0) {
+    idbOverflowQueueCache = [];
+    safeLocalRemove(OFFLINE_QUEUE_KEY);
+    void removeIdbRaw(IDB_QUEUE_KEY);
+    return;
   }
+  const serialized = JSON.stringify(queue);
+  if (serialized.length < 200_000) {
+    try {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, serialized);
+      idbOverflowQueueCache = [];
+      void removeIdbRaw(IDB_QUEUE_KEY);
+      return;
+    } catch {
+      // Fall through to IndexedDB storage if localStorage quota is tight
+    }
+  }
+  idbOverflowQueueCache = queue;
+  safeLocalRemove(OFFLINE_QUEUE_KEY);
+  void writeIdbRaw(IDB_QUEUE_KEY, serialized);
 }
 
 function normalizeAndCoalesceQueue(
@@ -780,7 +829,7 @@ export async function flushOfflineQueue(
   const importedIds = detectImportedTxIds(storeSnap.transactions, storeSnap.auditLogs);
   const purgedPartySet = new Set(storeSnap.purgedPartyIds);
   const purgedTxSet = new Set(storeSnap.purgedTxIds);
-  const rawQueue = readOfflineQueue();
+  const rawQueue = await readAllOfflineQueue();
   const queue = normalizeAndCoalesceQueue(rawQueue, importedIds, purgedPartySet, purgedTxSet);
   if (queue.length !== rawQueue.length || importedIds.size > 0) {
     writeOfflineQueue(queue);
@@ -1076,8 +1125,64 @@ export const useUdhaarStore = create<UdhaarState>()(
           const purgedPartySet = new Set<string>(get().purgedPartyIds);
           const purgedTxSet = new Set<string>(get().purgedTxIds);
 
-          const localParties = get().parties;
-          const localTransactions = markImportedTransactions(get().transactions, get().auditLogs);
+          let localParties = get().parties;
+          let localTransactions = markImportedTransactions(get().transactions, get().auditLogs);
+
+          // Rescue any pre-migration localStorage or IDB rescue entries BEFORE replacing with server snapshot
+          let hadLegacyRescue = false;
+          const rescueCandidates: string[] = [];
+          const idbRescueRaw = await readIdbRaw(LEGACY_RESCUE_KEY);
+          if (idbRescueRaw) {
+            hadLegacyRescue = true;
+            rescueCandidates.push(idbRescueRaw);
+          }
+          if (typeof window !== 'undefined') {
+            try {
+              const lsRaw = window.localStorage.getItem('udhaar_book_storage');
+              if (lsRaw) {
+                hadLegacyRescue = true;
+                rescueCandidates.push(lsRaw);
+              }
+            } catch {
+              // ignore storage read error
+            }
+          }
+          if (rescueCandidates.length > 0) {
+            const seenPartyIds = new Set(localParties.map((p) => p.id));
+            const seenTxIds = new Set(localTransactions.map((t) => t.id));
+            const extraParties: Party[] = [];
+            const extraTxs: Transaction[] = [];
+            for (const raw of rescueCandidates) {
+              try {
+                const parsed = JSON.parse(raw) as { state?: Partial<UdhaarState> };
+                const st = parsed?.state;
+                if (!st) continue;
+                for (const pid of st.purgedPartyIds ?? []) purgedPartySet.add(String(pid));
+                for (const tid of st.purgedTxIds ?? []) purgedTxSet.add(String(tid));
+                for (const p of st.parties ?? []) {
+                  if (p?.id && !seenPartyIds.has(p.id)) {
+                    seenPartyIds.add(p.id);
+                    extraParties.push(p);
+                  }
+                }
+                for (const t of st.transactions ?? []) {
+                  if (t?.id && !seenTxIds.has(t.id)) {
+                    seenTxIds.add(t.id);
+                    extraTxs.push(t);
+                  }
+                }
+              } catch {
+                // ignore malformed rescue blob
+              }
+            }
+            if (extraParties.length > 0) localParties = [...localParties, ...extraParties];
+            if (extraTxs.length > 0) {
+              localTransactions = markImportedTransactions(
+                [...localTransactions, ...extraTxs],
+                get().auditLogs
+              );
+            }
+          }
           const partyIdRemap = new Map<string, string>();
           let reconcileError: string | null = null;
 
@@ -1201,6 +1306,12 @@ export const useUdhaarStore = create<UdhaarState>()(
             });
             scheduleSyncRetry();
             return;
+          }
+
+          // Only after ALL local & rescue entries are confirmed synced to Supabase, clear rescue backup
+          if (hadLegacyRescue) {
+            await removeIdbRaw(LEGACY_RESCUE_KEY);
+            safeLocalRemove('udhaar_book_storage');
           }
 
           const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));

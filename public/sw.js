@@ -1,4 +1,4 @@
-const CACHE_NAME = 'udhaarbook-v17';
+const CACHE_NAME = 'udhaarbook-v18';
 const APP_SHELL = ['/', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
 
 self.addEventListener('install', (event) => {
@@ -20,6 +20,21 @@ self.addEventListener('activate', (event) => {
       .then(() => self.clients.claim())
   );
 });
+
+async function fetchNavigationWithTimeout(request, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(request, { signal: controller.signal });
+    if (res && res.ok) {
+      const clone = res.clone();
+      caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+    }
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
@@ -43,26 +58,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // HTML navigations: serve cached shell immediately (~5ms) while revalidating in background
+  // HTML navigations: Network-First (2.5s timeout) so deployed JS bundles activate immediately,
+  // falling back cleanly to cached app shell when offline or slow.
   if (event.request.mode === 'navigate') {
     event.respondWith(
       (async () => {
-        const cached = (await caches.match(event.request)) || (await caches.match('/'));
-        const networkPromise = fetch(event.request)
-          .then((res) => {
-            if (res.ok) {
-              const clone = res.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-            }
-            return res;
-          })
-          .catch(() => null);
-
-        if (cached) {
-          event.waitUntil(networkPromise);
-          return cached;
+        try {
+          const networkRes = await fetchNavigationWithTimeout(event.request, 2500);
+          if (networkRes && networkRes.ok) return networkRes;
+        } catch {
+          // Fall through to cached shell
         }
-        return (await networkPromise) || Response.error();
+        const cached = (await caches.match(event.request)) || (await caches.match('/'));
+        return cached || Response.error();
       })()
     );
     return;

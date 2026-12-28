@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUdhaarStore } from './useUdhaarStore';
 import { hashCsvText } from '@/lib/csvImport';
+import { LEGACY_RESCUE_KEY, readIdbRaw, writeIdbRaw } from '@/lib/idbStorage';
 
 function makeCsv(rows: Array<[string, string, string, number, number]>): string {
   const header = 'Date,CustomerName,Note,YouGave,YouGot';
@@ -152,5 +153,112 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
     expect(merged.csvImportGuardVersion).toBe(2);
     expect(merged.parties).toHaveLength(1);
     expect(merged.parties[0].name).toBe('Ramesh Kumar');
+  });
+
+  it('syncs unsynced legacy rescue entries to server BEFORE clearing rescue storage and reaches 0 pending', async () => {
+    const rescuePartyId = '22222222-2222-4222-8222-222222222222';
+    const rescueTxId = '33333333-3333-4333-8333-333333333333';
+    const originalWindow = globalThis.window;
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: vi.fn(() => null),
+          setItem: vi.fn(),
+          removeItem: vi.fn(),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      await writeIdbRaw(
+        LEGACY_RESCUE_KEY,
+        JSON.stringify({
+          state: {
+            parties: [
+              {
+                id: rescuePartyId,
+                bookId: 'book-pgs',
+                type: 'customer',
+                name: 'Chunk 16 Party',
+                phone: '9876543210',
+                reminderOptOut: false,
+                publicToken: rescuePartyId,
+              },
+            ],
+            transactions: [
+              {
+                id: rescueTxId,
+                bookId: 'book-pgs',
+                partyId: rescuePartyId,
+                direction: 'gave',
+                amountPaise: 50000,
+                entryDate: '2026-10-10',
+                dueDate: '2026-10-10',
+                interestFreeTill: '2026-10-10',
+                policySnapshot: { interestEnabled: false, ratePercent: 0, _isImported: true },
+                isImported: true,
+                isVoid: false,
+                createdBy: 'Owner',
+                createdAt: '2026-12-28T18:57:00.000Z',
+              },
+            ],
+          },
+        })
+      );
+
+      const uploadedTxIds: string[] = [];
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/api/sync?light=1')) {
+          return new Response(
+            JSON.stringify({
+              books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
+              parties: [
+                {
+                  id: rescuePartyId,
+                  book_id: 'book-pgs',
+                  type: 'customer',
+                  name: 'Chunk 16 Party',
+                  phone: '9876543210',
+                },
+              ],
+              transactions: [],
+              adjustments: [],
+              totalTransactions: 0,
+              hasMoreTransactions: false,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/api/sync') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}'));
+          for (const tx of body?.payload?.transactions ?? []) {
+            uploadedTxIds.push(tx.id);
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (url.includes('/api/sync?audit=1')) {
+          return new Response(JSON.stringify({ auditLogs: [] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as typeof fetch;
+
+      await useUdhaarStore.getState().hydrateFromServer(true);
+
+      expect(uploadedTxIds).toContain(rescueTxId);
+      expect(await readIdbRaw(LEGACY_RESCUE_KEY)).toBeNull();
+      expect(useUdhaarStore.getState().syncStatus).toBe('connected');
+      expect(useUdhaarStore.getState().syncError).toBeNull();
+      expect(useUdhaarStore.getState().pendingSyncCount).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
