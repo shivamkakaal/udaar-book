@@ -116,7 +116,7 @@ function ReportsContent() {
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [cashbookEntries, activeBookId, dateRange, cbTypeFilter]);
+  }, [cashbookEntries, resolvedBookId, dateRange, cbTypeFilter]);
 
   const collectionStats = useMemo(() => {
     let cash = 0;
