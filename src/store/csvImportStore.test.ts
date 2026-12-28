@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useUdhaarStore } from './useUdhaarStore';
+import { hashCsvText } from '@/lib/csvImport';
+
+function makeCsv(rows: Array<[string, string, string, number, number]>): string {
+  const header = 'Date,CustomerName,Note,YouGave,YouGot';
+  const body = rows.map((r) => `${r[0]},${r[1]},${r[2]},${r[3]},${r[4]}`).join('\n');
+  return `${header}\n${body}`;
+}
+
+describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    useUdhaarStore.setState({
+      parties: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          bookId: 'book-pgs',
+          type: 'customer',
+          name: 'Ramesh Kumar',
+          phone: '9876543210',
+          reminderOptOut: false,
+          publicToken: '11111111-1111-4111-8111-111111111111',
+        },
+      ],
+      transactions: [],
+      adjustments: [],
+      auditLogs: [],
+      purgedPartyIds: [],
+      purgedTxIds: [],
+      importedCsvHashes: [],
+      csvImportProgress: null,
+      hasLocalHydrated: true,
+    });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('does NOT set duplicate file hash guard when upload fails, allowing retry of the same CSV', async () => {
+    const csv = makeCsv([
+      ['2026-10-01', 'Ramesh Kumar', 'Bill 1', 100, 0],
+      ['2026-10-02', 'Ramesh Kumar', 'Bill 2', 200, 0],
+    ]);
+
+    // Simulate all fetch attempts failing with 500
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: 'Temporary server error' }), { status: 500 });
+    }) as typeof fetch;
+
+    const failRes = await useUdhaarStore
+      .getState()
+      .importOldEntriesFromCsv(csv, 'entries-16.csv');
+
+    expect(failRes.ok).toBe(false);
+    expect(useUdhaarStore.getState().importedCsvHashes).toEqual([]);
+    expect(useUdhaarStore.getState().transactions).toHaveLength(0);
+    expect(useUdhaarStore.getState().csvImportProgress).toBeNull();
+
+    // Now server recovers — retrying exact same entries-16.csv succeeds AND sets guard only now
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const okRes = await useUdhaarStore
+      .getState()
+      .importOldEntriesFromCsv(csv, 'entries-16.csv');
+
+    expect(okRes.ok).toBe(true);
+    expect(okRes.importedCount).toBe(2);
+    expect(useUdhaarStore.getState().importedCsvHashes).toEqual([hashCsvText(csv)]);
+    expect(useUdhaarStore.getState().transactions).toHaveLength(2);
+  }, 15000);
+
+  it('retries only remaining chunks after partial batch failure without premature duplicate guard', async () => {
+    const rows: Array<[string, string, string, number, number]> = Array.from(
+      { length: 300 },
+      (_, i) => ['2026-10-05', 'Ramesh Kumar', `Item ${i + 1}`, 50, 0]
+    );
+    const csv = makeCsv(rows);
+
+    let batchCalls = 0;
+    // Batch 1 (250 entries) succeeds; Batch 2 (50 entries) fails across all 3 attempts
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      batchCalls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const count = body?.payload?.newTransactions?.length ?? 0;
+      if (count === 250) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'Timeout' }), { status: 504 });
+    }) as typeof fetch;
+
+    const partialRes = await useUdhaarStore
+      .getState()
+      .importOldEntriesFromCsv(csv, 'entries-16.csv');
+
+    expect(partialRes.ok).toBe(false);
+    expect(partialRes.importedCount).toBe(250);
+    expect(batchCalls).toBe(4); // 1 success + 3 failed attempts for batch 2
+    // Guard MUST NOT be set yet!
+    expect(useUdhaarStore.getState().importedCsvHashes).toEqual([]);
+    // Only batch 1's 250 rows are locally recorded
+    expect(useUdhaarStore.getState().transactions).toHaveLength(250);
+
+    // Retry when server works: uploads ONLY remaining 50 entries and sets duplicate guard at end
+    const uploadedBatches: number[] = [];
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      uploadedBatches.push(body?.payload?.newTransactions?.length ?? 0);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as typeof fetch;
+
+    const retryRes = await useUdhaarStore
+      .getState()
+      .importOldEntriesFromCsv(csv, 'entries-16.csv');
+
+    expect(retryRes.ok).toBe(true);
+    expect(retryRes.importedCount).toBe(50);
+    expect(retryRes.skippedDuplicates).toBe(250);
+    expect(uploadedBatches).toEqual([50]);
+    expect(useUdhaarStore.getState().transactions).toHaveLength(300);
+    expect(useUdhaarStore.getState().importedCsvHashes).toEqual([hashCsvText(csv)]);
+  }, 15000);
+
+  it('clears stale pre-v2 optimistic file hashes on persist merge while keeping parties and transactions intact', () => {
+    const merge = useUdhaarStore.persist.getOptions().merge;
+    expect(merge).toBeDefined();
+    const merged = merge!(
+      {
+        importedCsvHashes: ['stale-entries-16-hash'],
+        parties: [
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            bookId: 'book-pgs',
+            type: 'customer',
+            name: 'Ramesh Kumar',
+            phone: '9876543210',
+            reminderOptOut: false,
+            publicToken: '11111111-1111-4111-8111-111111111111',
+          },
+        ],
+        transactions: [],
+      } as unknown as ReturnType<typeof useUdhaarStore.getState>,
+      useUdhaarStore.getState()
+    );
+
+    expect(merged.importedCsvHashes).toEqual([]);
+    expect(merged.csvImportGuardVersion).toBe(2);
+    expect(merged.parties).toHaveLength(1);
+    expect(merged.parties[0].name).toBe('Ramesh Kumar');
+  });
+});

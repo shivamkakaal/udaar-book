@@ -137,12 +137,12 @@ export function coalesceSyncQueue(
             payload: {
               bookId,
               newParties: newParties.slice(i, i + partyChunkSize),
-              removedOpeningTxIds: i === 0 ? removedOpeningTxIds : [],
+              removedOpeningTxIds: [],
               newTransactions: [],
             },
           });
         }
-        if (newParties.length === 0 && removedOpeningTxIds.length > 0) {
+        if (newTransactions.length === 0 && removedOpeningTxIds.length > 0) {
           result.push({
             type: 'IMPORT_OLD_ENTRIES',
             payload: {
@@ -151,18 +151,20 @@ export function coalesceSyncQueue(
               removedOpeningTxIds,
               newTransactions: [],
             },
+            ...(item.audit ? { audit: item.audit } : {}),
           });
         }
         for (let i = 0; i < newTransactions.length; i += txChunkSize) {
+          const isLastTxChunk = i + txChunkSize >= newTransactions.length;
           result.push({
             type: 'IMPORT_OLD_ENTRIES',
             payload: {
               bookId,
               newParties: [],
-              removedOpeningTxIds: [],
+              removedOpeningTxIds: isLastTxChunk ? removedOpeningTxIds : [],
               newTransactions: newTransactions.slice(i, i + txChunkSize),
             },
-            ...(i === 0 && item.audit ? { audit: item.audit } : {}),
+            ...(isLastTxChunk && item.audit ? { audit: item.audit } : {}),
           });
         }
       }

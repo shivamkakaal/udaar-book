@@ -1,4 +1,4 @@
-const CACHE_NAME = 'udhaarbook-v16';
+const CACHE_NAME = 'udhaarbook-v17';
 const APP_SHELL = ['/', '/manifest.json', '/logo.jpg', '/glodu.jpg'];
 
 self.addEventListener('install', (event) => {

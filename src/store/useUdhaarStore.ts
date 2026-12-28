@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { idbPersistStorage } from '@/lib/idbStorage';
 import {
   computeInterestFreeTill,
   computeLedgerInterest,
@@ -372,6 +373,27 @@ function parsePartyTags(tags: unknown): {
   return { gstin, dueDate, promiseDate, messageLanguage, hasDeletedTag, hasArchivedTag };
 }
 
+export interface CsvImportProgress {
+  fileName: string;
+  doneChunks: number;
+  totalChunks: number;
+  doneEntries: number;
+  totalEntries: number;
+  phase: 'uploading' | 'applying';
+}
+
+export interface OldEntriesImportResult {
+  ok: boolean;
+  importedCount: number;
+  matchedPartiesCount: number;
+  newPartiesCount: number;
+  removedOpeningCount: number;
+  skippedDuplicates: number;
+  error?: string;
+}
+
+const CSV_IMPORT_GUARD_VERSION = 2;
+
 interface UdhaarState {
   books: Book[];
   activeBookId: string;
@@ -385,6 +407,9 @@ interface UdhaarState {
   purgedPartyIds: string[];
   purgedTxIds: string[];
   importedCsvHashes: string[];
+  csvImportGuardVersion: number;
+  hasLocalHydrated: boolean;
+  csvImportProgress: CsvImportProgress | null;
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing' | 'error';
   syncError: string | null;
@@ -427,15 +452,7 @@ interface UdhaarState {
   importOldEntriesFromCsv: (
     csvText: string,
     fileName?: string
-  ) => {
-    ok: boolean;
-    importedCount: number;
-    matchedPartiesCount: number;
-    newPartiesCount: number;
-    removedOpeningCount: number;
-    skippedDuplicates: number;
-    error?: string;
-  };
+  ) => Promise<OldEntriesImportResult>;
   restoreFromBackup: (backup: {
     books?: Book[];
     parties: Party[];
@@ -627,8 +644,12 @@ function currentPendingCount(): number {
   return countSyncOperations(readOfflineQueue()) + inFlightOpsCount;
 }
 
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
 function scheduleSyncRetry() {
-  if (typeof window === 'undefined' || !navigator.onLine) return;
+  if (typeof window === 'undefined' || isBrowserOffline()) return;
   if (readOfflineQueue().length === 0) {
     clearRetryTimer(true);
     return;
@@ -649,7 +670,7 @@ function enqueueSyncItem(item: QueuedSyncItem, reason?: string) {
   existing.push(item);
   const coalesced = coalesceSyncQueue(existing, 200, 250);
   writeOfflineQueue(coalesced);
-  const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+  const offline = isBrowserOffline();
   useUdhaarStore.setState({
     pendingSyncCount: countSyncOperations(coalesced) + inFlightOpsCount,
     syncStatus: offline ? 'offline' : reason ? 'error' : 'connected',
@@ -665,7 +686,7 @@ async function sendSyncItem(
   item: QueuedSyncItem,
   externalSignal?: AbortSignal
 ): Promise<{ ok: boolean; error?: string }> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (isBrowserOffline()) {
     return { ok: false, error: 'Internet band hai (Offline)' };
   }
   const isBatch =
@@ -751,68 +772,6 @@ async function syncToServer(type: string, payload: unknown, audit?: unknown) {
   }
 }
 
-async function flushBatchChunksDirect(chunks: QueuedSyncItem[]) {
-  if (chunks.length === 0) return;
-  const totalOps = countSyncOperations(chunks);
-  const task = (async () => {
-    inFlightOpsCount += totalOps;
-    useUdhaarStore.setState({
-      syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing',
-      syncError: null,
-      pendingSyncCount: countSyncOperations(readOfflineQueue()) + inFlightOpsCount,
-    });
-
-    let failedAt = -1;
-    let lastError: string | undefined;
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkOps = countSyncOperations([chunks[i]]);
-      const res = await sendSyncItem(chunks[i]);
-      inFlightOpsCount = Math.max(0, inFlightOpsCount - chunkOps);
-      if (!res.ok) {
-        failedAt = i;
-        lastError = res.error;
-        inFlightOpsCount = Math.max(0, inFlightOpsCount - countSyncOperations(chunks.slice(i + 1)));
-        break;
-      }
-      useUdhaarStore.setState({
-        pendingSyncCount: countSyncOperations(readOfflineQueue()) + inFlightOpsCount,
-        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-      });
-    }
-
-    if (failedAt >= 0) {
-      const existing = readOfflineQueue();
-      const merged = coalesceSyncQueue([...existing, ...chunks.slice(failedAt)], 200, 250);
-      writeOfflineQueue(merged);
-      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
-      useUdhaarStore.setState({
-        pendingSyncCount: countSyncOperations(merged) + inFlightOpsCount,
-        syncStatus: offline ? 'offline' : 'error',
-        syncError: offline ? null : lastError ?? 'Batch sync error',
-      });
-      if (!offline) scheduleSyncRetry();
-    } else {
-      const pending = countSyncOperations(readOfflineQueue()) + inFlightOpsCount;
-      if (pending === 0) clearRetryTimer(true);
-      useUdhaarStore.setState({
-        syncStatus: pending > 0 ? useUdhaarStore.getState().syncStatus : 'connected',
-        syncError: null,
-        syncJustCompleted: pending === 0,
-        lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        pendingSyncCount: pending,
-      });
-    }
-  })();
-
-  inFlightSyncPromises.add(task);
-  try {
-    await task;
-  } finally {
-    inFlightSyncPromises.delete(task);
-    useUdhaarStore.setState({ pendingSyncCount: currentPendingCount() });
-  }
-}
-
 export async function flushOfflineQueue(
   externalSignal?: AbortSignal
 ): Promise<{ remaining: number; lastError: string | null }> {
@@ -828,7 +787,7 @@ export async function flushOfflineQueue(
   }
 
   const totalPending = countSyncOperations(queue);
-  if (!navigator.onLine) {
+  if (isBrowserOffline()) {
     useUdhaarStore.setState({ pendingSyncCount: totalPending, syncStatus: 'offline', syncError: null });
     return { remaining: totalPending, lastError: null };
   }
@@ -884,6 +843,29 @@ export async function flushOfflineQueue(
   }
 }
 
+const yieldToUi = () => new Promise<void>((resolve) => setTimeout(resolve, 16));
+
+function waitForLocalPersistHydration(): Promise<void> {
+  if (typeof window === 'undefined' || useUdhaarStore.getState().hasLocalHydrated) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsub();
+      resolve();
+    };
+    const timer = setTimeout(done, 500);
+    const unsub = useUdhaarStore.subscribe((st) => {
+      if (st.hasLocalHydrated) done();
+    });
+    if (useUdhaarStore.getState().hasLocalHydrated) done();
+  });
+}
+
 export const useUdhaarStore = create<UdhaarState>()(
   persist(
     (set, get) => ({
@@ -899,6 +881,9 @@ export const useUdhaarStore = create<UdhaarState>()(
       purgedPartyIds: [],
       purgedTxIds: [],
       importedCsvHashes: [],
+      csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
+      hasLocalHydrated: false,
+      csvImportProgress: null,
       isHydrated: false,
       syncStatus: 'connected',
       syncError: null,
@@ -941,6 +926,10 @@ export const useUdhaarStore = create<UdhaarState>()(
       },
 
       hydrateFromServer: async (force = false) => {
+        await waitForLocalPersistHydration();
+        if (get().csvImportProgress) {
+          return;
+        }
         if (isHydrating) {
           if (!force && Date.now() - hydrateStartedAt < 20_000) return;
           if (activeHydrateController) {
@@ -966,7 +955,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         }
 
         const currentPending = currentPendingCount();
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (isBrowserOffline()) {
           set({
             syncStatus: 'offline',
             syncError: null,
@@ -995,8 +984,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               isHydrated: true,
               pendingSyncCount: flushRes.remaining,
               syncError: flushRes.lastError,
-              syncStatus:
-                typeof navigator !== 'undefined' && !navigator.onLine
+              syncStatus: isBrowserOffline()
                   ? 'offline'
                   : flushRes.lastError
                   ? 'error'
@@ -1025,8 +1013,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               // ignore
             }
             set({
-              syncStatus:
-                typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+              syncStatus: isBrowserOffline() ? 'offline' : 'error',
               syncError: errMsg,
               pendingSyncCount: currentPendingCount(),
               isHydrated: true,
@@ -1039,8 +1026,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           if (!data.books?.length) {
             set({
               isHydrated: true,
-              syncStatus:
-                typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected',
+              syncStatus: isBrowserOffline() ? 'offline' : 'connected',
               pendingSyncCount: currentPendingCount(),
             });
             return;
@@ -1209,7 +1195,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           if (reconcileError) {
             set({
               isHydrated: true,
-              syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error',
+              syncStatus: isBrowserOffline() ? 'offline' : 'error',
               syncError: reconcileError,
               pendingSyncCount: currentPendingCount(),
             });
@@ -1425,7 +1411,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             .catch(() => {});
         } catch (err) {
           if (myEpoch !== syncEpoch) return;
-          const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+          const offline = isBrowserOffline();
           set({
             isHydrated: true,
             pendingSyncCount: currentPendingCount(),
@@ -1643,8 +1629,33 @@ export const useUdhaarStore = create<UdhaarState>()(
         return imported;
       },
 
-      importOldEntriesFromCsv: (csvText, fileName) => {
+      importOldEntriesFromCsv: async (csvText, fileName) => {
+        await waitForLocalPersistHydration();
         const state = get();
+        if (state.csvImportProgress) {
+          return {
+            ok: false,
+            importedCount: 0,
+            matchedPartiesCount: 0,
+            newPartiesCount: 0,
+            removedOpeningCount: 0,
+            skippedDuplicates: 0,
+            error: 'Pichhla CSV import abhi background mein chal raha hai — kripya poora hone dein.',
+          };
+        }
+
+        if (isBrowserOffline()) {
+          return {
+            ok: false,
+            importedCount: 0,
+            matchedPartiesCount: 0,
+            newPartiesCount: 0,
+            removedOpeningCount: 0,
+            skippedDuplicates: 0,
+            error: 'Internet band hai — CSV import ke liye online hona zaroori hai.',
+          };
+        }
+
         const bookId = state.activeBookId;
         const book = state.books.find((b) => b.id === bookId) ?? state.books[0];
         const parseResult = parseOldEntriesCsv(csvText);
@@ -1684,10 +1695,6 @@ export const useUdhaarStore = create<UdhaarState>()(
         const nowIso = new Date(nowMs).toISOString();
         const newParties: Party[] = [];
         const newPartyIdByKey = new Map<string, string>();
-        const partyById = new Map<string, Party>();
-        for (const p of state.parties) {
-          partyById.set(p.id, p);
-        }
 
         for (let i = 0; i < plan.newPartyNames.length; i++) {
           const name = plan.newPartyNames[i];
@@ -1705,7 +1712,6 @@ export const useUdhaarStore = create<UdhaarState>()(
           };
           newParties.push(newParty);
           newPartyIdByKey.set(key, id);
-          partyById.set(id, newParty);
         }
 
         const newTransactions: Transaction[] = plan.entriesToImport.map((entry, idx) => {
@@ -1752,53 +1758,186 @@ export const useUdhaarStore = create<UdhaarState>()(
           createdAt: nowIso,
         };
 
-        set((s) => ({
-          parties: [...s.parties, ...newParties],
-          transactions: [
-            ...newTransactions,
-            ...s.transactions.filter((t) => !removedOpeningSet.has(t.id)),
-          ],
-          cashbookEntries:
-            removedOpeningIds.length > 0
-              ? s.cashbookEntries.filter((c) => !c.linkedTxId || !removedOpeningSet.has(c.linkedTxId))
-              : s.cashbookEntries,
-          purgedTxIds:
-            removedOpeningIds.length > 0
-              ? Array.from(new Set([...s.purgedTxIds, ...removedOpeningIds]))
-              : s.purgedTxIds,
-          importedCsvHashes: s.importedCsvHashes.includes(plan.csvHash)
-            ? s.importedCsvHashes
-            : [...s.importedCsvHashes, plan.csvHash],
-          auditLogs: [audit, ...s.auditLogs].slice(0, MAX_LOCAL_AUDIT_LOGS),
-        }));
-
-        // Chunked batch push straight to server (no thousands of single queue items)
-        const batchChunks = coalesceSyncQueue(
-          [
-            {
+        // Upload cleanly in background batches (200 parties / 250 txs), and ONLY apply
+        // opening-balance removals, audit log, and duplicate file guard after every batch succeeds.
+        const uploadChunks: Array<{
+          item: QueuedSyncItem;
+          parties: Party[];
+          txs: Transaction[];
+        }> = [];
+        for (let i = 0; i < newParties.length; i += 200) {
+          const pSlice = newParties.slice(i, i + 200);
+          uploadChunks.push({
+            item: {
               type: 'IMPORT_OLD_ENTRIES',
               payload: {
                 bookId,
-                newParties,
-                removedOpeningTxIds: removedOpeningIds,
-                newTransactions,
+                newParties: pSlice,
+                removedOpeningTxIds: [],
+                newTransactions: [],
               },
-              audit,
             },
-          ],
-          200,
-          250
-        );
-        void flushBatchChunksDirect(batchChunks);
+            parties: pSlice,
+            txs: [],
+          });
+        }
+        for (let i = 0; i < newTransactions.length; i += 250) {
+          const tSlice = newTransactions.slice(i, i + 250);
+          const isFinal = i + 250 >= newTransactions.length;
+          uploadChunks.push({
+            item: {
+              type: 'IMPORT_OLD_ENTRIES',
+              payload: {
+                bookId,
+                newParties: [],
+                removedOpeningTxIds: isFinal ? removedOpeningIds : [],
+                newTransactions: tSlice,
+              },
+              ...(isFinal ? { audit } : {}),
+            },
+            parties: [],
+            txs: tSlice,
+          });
+        }
 
-        return {
-          ok: true,
-          importedCount: newTransactions.length,
-          matchedPartiesCount: plan.matchedPartiesCount,
-          newPartiesCount: newParties.length,
-          removedOpeningCount: removedOpeningIds.length,
-          skippedDuplicates: plan.duplicateEntryCount,
-        };
+        const totalChunks = uploadChunks.length;
+        const succeededParties: Party[] = [];
+        const succeededTxs: Transaction[] = [];
+        let uploadedCount = 0;
+        let failedError: string | null = null;
+
+        set({
+          csvImportProgress: {
+            fileName: fileName || 'CSV',
+            doneChunks: 0,
+            totalChunks,
+            doneEntries: 0,
+            totalEntries: newTransactions.length,
+            phase: 'uploading',
+          },
+        });
+
+        try {
+          for (let i = 0; i < uploadChunks.length; i++) {
+            const chunk = uploadChunks[i];
+            let res: { ok: boolean; error?: string } = { ok: false, error: 'Upload fail ho gaya' };
+            for (let attempt = 0; attempt < 3; attempt++) {
+              res = await sendSyncItem(chunk.item);
+              if (res.ok) break;
+              if (isBrowserOffline()) break;
+              if (attempt < 2) {
+                await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+              }
+            }
+            if (!res.ok) {
+              failedError = res.error ?? 'Server batch upload fail ho gaya';
+              break;
+            }
+            succeededParties.push(...chunk.parties);
+            succeededTxs.push(...chunk.txs);
+            uploadedCount += chunk.txs.length;
+
+            set({
+              csvImportProgress: {
+                fileName: fileName || 'CSV',
+                doneChunks: i + 1,
+                totalChunks,
+                doneEntries: uploadedCount,
+                totalEntries: newTransactions.length,
+                phase: i + 1 === totalChunks ? 'applying' : 'uploading',
+              },
+            });
+            await yieldToUi();
+          }
+
+          if (failedError) {
+            // Never set importedCsvHashes on incomplete/failed import so user can always retry.
+            if (succeededParties.length > 0 || succeededTxs.length > 0) {
+              set((s) => ({
+                parties:
+                  succeededParties.length > 0
+                    ? [
+                        ...s.parties,
+                        ...succeededParties.filter((np) => !s.parties.some((ep) => ep.id === np.id)),
+                      ]
+                    : s.parties,
+                transactions:
+                  succeededTxs.length > 0
+                    ? [
+                        ...succeededTxs.filter((nt) => !s.transactions.some((et) => et.id === nt.id)),
+                        ...s.transactions,
+                      ]
+                    : s.transactions,
+                csvImportProgress: null,
+              }));
+            } else {
+              set({ csvImportProgress: null });
+            }
+            return {
+              ok: false,
+              importedCount: succeededTxs.length,
+              matchedPartiesCount: plan.matchedPartiesCount,
+              newPartiesCount: succeededParties.length,
+              removedOpeningCount: 0,
+              skippedDuplicates: plan.duplicateEntryCount,
+              error:
+                succeededTxs.length > 0
+                  ? `Import adhoora raha (${succeededTxs.length}/${newTransactions.length} entries save hui, baaki fail: ${failedError}). Dobara Import dabayein — bachi hui entries save hongi (duplicate guard abhi nahi laga).`
+                  : `Import fail ho gaya (${failedError}). Duplicate guard nahi laga — aap dobara try kar sakte hain.`,
+            };
+          }
+
+          lastHydrateSuccessAt = Date.now();
+          set((s) => ({
+            parties: [
+              ...s.parties,
+              ...newParties.filter((np) => !s.parties.some((ep) => ep.id === np.id)),
+            ],
+            transactions: [
+              ...newTransactions,
+              ...s.transactions.filter((t) => !removedOpeningSet.has(t.id)),
+            ],
+            cashbookEntries:
+              removedOpeningIds.length > 0
+                ? s.cashbookEntries.filter((c) => !c.linkedTxId || !removedOpeningSet.has(c.linkedTxId))
+                : s.cashbookEntries,
+            purgedTxIds:
+              removedOpeningIds.length > 0
+                ? Array.from(new Set([...s.purgedTxIds, ...removedOpeningIds]))
+                : s.purgedTxIds,
+            importedCsvHashes: s.importedCsvHashes.includes(plan.csvHash)
+              ? s.importedCsvHashes
+              : [...s.importedCsvHashes, plan.csvHash],
+            auditLogs: [audit, ...s.auditLogs].slice(0, MAX_LOCAL_AUDIT_LOGS),
+            csvImportProgress: null,
+            syncStatus: 'connected',
+            syncError: null,
+            lastSyncAt: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          }));
+
+          return {
+            ok: true,
+            importedCount: newTransactions.length,
+            matchedPartiesCount: plan.matchedPartiesCount,
+            newPartiesCount: newParties.length,
+            removedOpeningCount: removedOpeningIds.length,
+            skippedDuplicates: plan.duplicateEntryCount,
+          };
+        } catch (err) {
+          set({ csvImportProgress: null });
+          return {
+            ok: false,
+            importedCount: succeededTxs.length,
+            matchedPartiesCount: plan.matchedPartiesCount,
+            newPartiesCount: succeededParties.length,
+            removedOpeningCount: 0,
+            skippedDuplicates: plan.duplicateEntryCount,
+            error: `Import error: ${err instanceof Error ? err.message : 'Unknown error'}. Duplicate guard nahi laga — aap dobara try kar sakte hain.`,
+          };
+        }
       },
 
       restoreFromBackup: async (backup) => {
@@ -1896,7 +2035,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           purgedTxIds: [],
           importedCsvHashes: [],
           auditLogs: [audit, ...s.auditLogs].slice(0, MAX_LOCAL_AUDIT_LOGS),
-          syncStatus: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'syncing',
+          syncStatus: isBrowserOffline() ? 'offline' : 'syncing',
           syncError: null,
           pendingSyncCount: 1,
         }));
@@ -2463,6 +2602,15 @@ export const useUdhaarStore = create<UdhaarState>()(
     }),
     {
       name: 'udhaar_book_storage',
+      storage: createJSONStorage(() => idbPersistStorage),
+      onRehydrateStorage: () => (rehydratedState) => {
+        if (rehydratedState) {
+          rehydratedState.hasLocalHydrated = true;
+        }
+        queueMicrotask(() => {
+          useUdhaarStore.setState({ hasLocalHydrated: true });
+        });
+      },
       partialize: (state) => ({
         books: state.books,
         activeBookId: state.activeBookId,
@@ -2475,6 +2623,7 @@ export const useUdhaarStore = create<UdhaarState>()(
         purgedPartyIds: state.purgedPartyIds,
         purgedTxIds: state.purgedTxIds,
         importedCsvHashes: state.importedCsvHashes,
+        csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
         autoSendMessage: state.autoSendMessage,
         autoSendDefaultV5: true,
         messageChannel: state.messageChannel,
@@ -2514,6 +2663,13 @@ export const useUdhaarStore = create<UdhaarState>()(
         const persistedPurgedTxs = new Set(
           Array.isArray(persisted.purgedTxIds) ? persisted.purgedTxIds : []
         );
+        // Clear stale pre-v2 optimistic file hashes (e.g. entries-16.csv blocked after failed/crashed import);
+        // already-imported files stay protected via row-level existingTxCount matching against saved transactions.
+        const isV2Guard = persisted.csvImportGuardVersion === CSV_IMPORT_GUARD_VERSION;
+        const migratedCsvHashes =
+          isV2Guard && Array.isArray(persisted.importedCsvHashes)
+            ? persisted.importedCsvHashes
+            : [];
         const coalescedInitQueue =
           typeof window !== 'undefined'
             ? normalizeAndCoalesceQueue(
@@ -2533,6 +2689,10 @@ export const useUdhaarStore = create<UdhaarState>()(
           transactions: persistedTxs,
           auditLogs: persistedAuditLogs,
           activeBookId: mergedActiveBookId,
+          importedCsvHashes: migratedCsvHashes,
+          csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
+          hasLocalHydrated: true,
+          csvImportProgress: null,
           autoSendMessage: persisted.autoSendDefaultV5
             ? Boolean(persisted.autoSendMessage)
             : true,

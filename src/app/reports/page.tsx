@@ -8,7 +8,12 @@ import {
   Printer,
   FileSpreadsheet,
 } from 'lucide-react';
-import { useUdhaarStore } from '@/store/useUdhaarStore';
+import {
+  useUdhaarStore,
+  Transaction,
+  Adjustment,
+  computePartyBalanceFromData,
+} from '@/store/useUdhaarStore';
 import {
   formatRupees,
   formatDateIN,
@@ -40,14 +45,15 @@ function ReportsContent() {
     parties,
     books,
     transactions,
+    adjustments,
     cashbookEntries,
     purgedPartyIds,
     activeBookId,
-    getPartyBalance,
     hydrateFromServer,
     isHydrated,
     syncStatus,
   } = useUdhaarStore();
+  const [visibleDefaultersLimit, setVisibleDefaultersLimit] = useState(25);
   const [syncWaitExpired, setSyncWaitExpired] = useState(false);
   useEffect(() => {
     hydrateFromServer();
@@ -175,15 +181,44 @@ function ReportsContent() {
   );
 
   const defaulters = useMemo(() => {
+    const today = todayIST();
+    const txsByParty = new Map<string, Transaction[]>();
+    for (const t of transactions) {
+      if (t.bookId !== resolvedBookId || t.isVoid || t.archivedFromUi) continue;
+      let arr = txsByParty.get(t.partyId);
+      if (!arr) {
+        arr = [];
+        txsByParty.set(t.partyId, arr);
+      }
+      arr.push(t);
+    }
+    const adjByParty = new Map<string, Adjustment[]>();
+    for (const a of adjustments) {
+      if (a.bookId !== resolvedBookId) continue;
+      let arr = adjByParty.get(a.partyId);
+      if (!arr) {
+        arr = [];
+        adjByParty.set(a.partyId, arr);
+      }
+      arr.push(a);
+    }
     return summaryCustomers
       .map((p) => {
-        const balance = getPartyBalance(p.id);
-        const trust = computeTrustScore(p, transactions, balance);
+        const partyTxs = txsByParty.get(p.id) ?? [];
+        const partyAdjs = adjByParty.get(p.id) ?? [];
+        const balance = computePartyBalanceFromData(
+          p,
+          activeBook.defaultPolicy,
+          partyTxs,
+          partyAdjs,
+          today
+        );
+        const trust = computeTrustScore(p, partyTxs, balance, today);
         return { party: p, balance, trust };
       })
       .filter((x) => x.balance.totalDuePaise > 0)
       .sort((a, b) => b.balance.totalDuePaise - a.balance.totalDuePaise);
-  }, [summaryCustomers, getPartyBalance, transactions]);
+  }, [summaryCustomers, transactions, adjustments, resolvedBookId, activeBook.defaultPolicy]);
 
   const ageing = useMemo(() => {
     const buckets = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
@@ -542,7 +577,7 @@ function ReportsContent() {
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                 Top Outstanding Customers
               </h2>
-              {defaulters.map(({ party, balance, trust }) => {
+              {defaulters.slice(0, visibleDefaultersLimit).map(({ party, balance, trust }) => {
                 const msg = buildReminderMessage({
                   language: party.messageLanguage ?? 'hinglish',
                   partyName: party.name,
@@ -594,6 +629,15 @@ function ReportsContent() {
                   </div>
                 );
               })}
+              {defaulters.length > visibleDefaultersLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleDefaultersLimit((n) => n + 25)}
+                  className="w-full py-2.5 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700"
+                >
+                  Aur Customers Dikhayein (+{Math.min(25, defaulters.length - visibleDefaultersLimit)} • Baaki {defaulters.length - visibleDefaultersLimit})
+                </button>
+              )}
             </div>
           </>
         ) : (

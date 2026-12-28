@@ -3,7 +3,12 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Phone, MessageCircle, AlertTriangle, Clock, CalendarCheck } from 'lucide-react';
-import { useUdhaarStore } from '@/store/useUdhaarStore';
+import {
+  useUdhaarStore,
+  Transaction,
+  Adjustment,
+  computePartyBalanceFromData,
+} from '@/store/useUdhaarStore';
 import { formatRupees, formatDateIN, buildWhatsAppUrl, buildReminderMessage, todayIST, resolveUpiId } from '@/lib/format';
 import { addDays } from '@/lib/interest/engine';
 import { computeTrustScore } from '@/lib/trustScore';
@@ -13,7 +18,7 @@ import { PromiseDateInput } from '@/components/PromiseDateInput';
 type BucketFilter = 'all' | '0-15' | '16-30' | '31-60' | '60+';
 
 function DefaultersContent() {
-  const { parties, transactions, books, activeBookId, getPartyBalance, logReminder, setPromiseDate, hydrateFromServer } = useUdhaarStore();
+  const { parties, transactions, adjustments, books, activeBookId, logReminder, setPromiseDate, hydrateFromServer } = useUdhaarStore();
   useEffect(() => {
     hydrateFromServer();
   }, [hydrateFromServer]);
@@ -24,15 +29,44 @@ function DefaultersContent() {
   const effectiveUpiId = resolveUpiId(activeBook?.upiId);
 
   const allPendingCustomers = useMemo(() => {
+    const today = todayIST();
+    const txsByParty = new Map<string, Transaction[]>();
+    for (const t of transactions) {
+      if (t.bookId !== activeBookId || t.isVoid || t.archivedFromUi) continue;
+      let arr = txsByParty.get(t.partyId);
+      if (!arr) {
+        arr = [];
+        txsByParty.set(t.partyId, arr);
+      }
+      arr.push(t);
+    }
+    const adjByParty = new Map<string, Adjustment[]>();
+    for (const a of adjustments) {
+      if (a.bookId !== activeBookId) continue;
+      let arr = adjByParty.get(a.partyId);
+      if (!arr) {
+        arr = [];
+        adjByParty.set(a.partyId, arr);
+      }
+      arr.push(a);
+    }
     return parties
       .filter((p) => p.bookId === activeBookId && !p.isArchived && !p.isDeleted && p.type === 'customer')
       .map((p) => {
-        const balance = getPartyBalance(p.id);
-        const trust = computeTrustScore(p, transactions, balance);
+        const partyTxs = txsByParty.get(p.id) ?? [];
+        const partyAdjs = adjByParty.get(p.id) ?? [];
+        const balance = computePartyBalanceFromData(
+          p,
+          activeBook.defaultPolicy,
+          partyTxs,
+          partyAdjs,
+          today
+        );
+        const trust = computeTrustScore(p, partyTxs, balance, today);
         return { party: p, balance, trust };
       })
       .filter((x) => x.balance.totalDuePaise > 0);
-  }, [parties, activeBookId, getPartyBalance, transactions]);
+  }, [parties, transactions, adjustments, activeBookId, activeBook.defaultPolicy]);
 
   const cashFlowStats = useMemo(() => {
     const today = todayIST();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -52,6 +52,8 @@ export function DashboardClient() {
     lastSyncAt,
     pendingSyncCount,
     isHydrated,
+    hasLocalHydrated,
+    csvImportProgress,
     partySortBy,
     setPartySortBy,
     setModalOpen,
@@ -63,7 +65,9 @@ export function DashboardClient() {
         syncStatus: navigator.onLine ? 'connected' : 'offline',
       });
     }
-    hydrateFromServer();
+    if (!useUdhaarStore.getState().csvImportProgress) {
+      hydrateFromServer();
+    }
     const fallbackTimer = setTimeout(() => setSyncWaitExpired(true), 8500);
     const onOnline = () => {
       useUdhaarStore.setState({ syncStatus: 'syncing', syncError: null });
@@ -124,23 +128,28 @@ export function DashboardClient() {
   const [bookUpi, setBookUpi] = useState(resolveUpiId(activeBook.upiId));
   const [bookPhone, setBookPhone] = useState(activeBook.phone || '');
 
+  const deferredParties = useDeferredValue(parties);
+  const deferredTransactions = useDeferredValue(transactions);
+  const deferredAdjustments = useDeferredValue(adjustments);
+
   const bookParties = useMemo(
-    () => parties.filter((p) => p.bookId === activeBook.id),
-    [parties, activeBook.id]
+    () => deferredParties.filter((p) => p.bookId === activeBook.id),
+    [deferredParties, activeBook.id]
   );
 
   // Show cached parties immediately when available so entries take 0s to open;
-  // only wait for initial sync when local cache is empty (prevents ₹0 flash on fresh devices).
+  // wait for IndexedDB local cache (~10ms) and initial sync when cache is empty (prevents ₹0 flash).
   const showInitialLoading =
-    bookParties.length === 0 &&
-    (!isHydrated || syncStatus === 'syncing') &&
-    syncStatus !== 'offline' &&
-    !syncWaitExpired;
+    !hasLocalHydrated ||
+    (bookParties.length === 0 &&
+      (!isHydrated || syncStatus === 'syncing') &&
+      syncStatus !== 'offline' &&
+      !syncWaitExpired);
 
   const partySummaries = useMemo(() => {
     const today = todayIST();
     const txsByParty = new Map<string, Transaction[]>();
-    for (const t of transactions) {
+    for (const t of deferredTransactions) {
       if (t.bookId !== activeBook.id || t.isVoid || t.archivedFromUi) continue;
       let arr = txsByParty.get(t.partyId);
       if (!arr) {
@@ -151,7 +160,7 @@ export function DashboardClient() {
     }
 
     const adjByParty = new Map<string, Adjustment[]>();
-    for (const a of adjustments) {
+    for (const a of deferredAdjustments) {
       if (a.bookId !== activeBook.id) continue;
       let arr = adjByParty.get(a.partyId);
       if (!arr) {
@@ -179,7 +188,7 @@ export function DashboardClient() {
       const latestActivity = latestTxDate || p.createdAt?.slice(0, 10) || '1970-01-01';
       return { party: p, balance, trust, latestActivity };
     });
-  }, [bookParties, activeBook.id, activeBook.defaultPolicy, transactions, adjustments]);
+  }, [bookParties, activeBook.id, activeBook.defaultPolicy, deferredTransactions, deferredAdjustments]);
 
   const topPrefetchKey = useMemo(
     () =>
@@ -199,8 +208,8 @@ export function DashboardClient() {
   }, [topPrefetchKey, router]);
 
   const filterKey = `${activeBook.id}:${tab}:${search}:${partySortBy}`;
-  const [visibleLimitState, setVisibleLimitState] = useState({ key: '', count: 40 });
-  const visibleLimit = visibleLimitState.key === filterKey ? visibleLimitState.count : 40;
+  const [visibleLimitState, setVisibleLimitState] = useState({ key: '', count: 25 });
+  const visibleLimit = visibleLimitState.key === filterKey ? visibleLimitState.count : 25;
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const totals = useMemo(() => {
@@ -254,7 +263,7 @@ export function DashboardClient() {
         if (entries.some((e) => e.isIntersecting)) {
           setVisibleLimitState((prev) => ({
             key: filterKey,
-            count: (prev.key === filterKey ? prev.count : 40) + 40,
+            count: (prev.key === filterKey ? prev.count : 25) + 25,
           }));
         }
       },
@@ -465,6 +474,18 @@ export function DashboardClient() {
           </div>
         </div>
 
+        {csvImportProgress && (
+          <div className="mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-[11px] font-semibold text-amber-900 flex items-center justify-between gap-2">
+            <span className="truncate">
+              Background import chal raha hai ({csvImportProgress.fileName}):{' '}
+              {csvImportProgress.doneEntries}/{csvImportProgress.totalEntries}
+            </span>
+            <span className="shrink-0 font-bold">
+              Batch {csvImportProgress.doneChunks}/{csvImportProgress.totalChunks}
+            </span>
+          </div>
+        )}
+
         {syncError && (
           <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-center justify-between gap-2">
             <span className="truncate">Sync fail: {syncError}</span>
@@ -673,12 +694,12 @@ export function DashboardClient() {
               onClick={() =>
                 setVisibleLimitState({
                   key: filterKey,
-                  count: visibleLimit + 40,
+                  count: visibleLimit + 25,
                 })
               }
               className="w-full py-2.5 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700"
             >
-              Aur Parties Dikhayein (+{Math.min(40, filtered.length - visibleLimit)} • Baaki {filtered.length - visibleLimit})
+              Aur Parties Dikhayein (+{Math.min(25, filtered.length - visibleLimit)} • Baaki {filtered.length - visibleLimit})
             </button>
           </div>
         )}

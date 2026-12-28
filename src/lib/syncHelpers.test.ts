@@ -93,4 +93,34 @@ describe('Sync queue coalescing, batching, backoff & imported entry detection', 
     expect(txs).toHaveLength(2);
     expect(txs.find((t) => t.id === 'tx-dup')?.amountPaise).toBe(200);
   });
+
+  it('places IMPORT_OLD_ENTRIES audit log and opening-balance purge only on the final chunk', () => {
+    const newTransactions = Array.from({ length: 500 }, (_, i) => ({
+      id: `imp-tx-${i}`,
+      partyId: 'p1',
+      amountPaise: 1000,
+      entryDate: '2026-10-01',
+    }));
+    const coalesced = coalesceSyncQueue(
+      [
+        {
+          type: 'IMPORT_OLD_ENTRIES',
+          payload: {
+            bookId: 'b1',
+            newParties: [],
+            removedOpeningTxIds: ['open-1'],
+            newTransactions,
+          },
+          audit: { action: 'OLD_ENTRIES_IMPORTED' },
+        },
+      ],
+      200,
+      250
+    );
+    expect(coalesced).toHaveLength(2);
+    expect(coalesced[0].audit).toBeUndefined();
+    expect((coalesced[0].payload as { removedOpeningTxIds: string[] }).removedOpeningTxIds).toEqual([]);
+    expect(coalesced[1].audit).toEqual({ action: 'OLD_ENTRIES_IMPORTED' });
+    expect((coalesced[1].payload as { removedOpeningTxIds: string[] }).removedOpeningTxIds).toEqual(['open-1']);
+  });
 });

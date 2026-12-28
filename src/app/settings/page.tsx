@@ -23,11 +23,13 @@ function SettingsForm({ book }: { book: Book }) {
     bulkImportParties,
     importOldEntriesFromCsv,
     importedCsvHashes,
+    csvImportProgress,
     restoreFromBackup,
     purgeParty,
   } = useUdhaarStore();
   const [restoreStatus, setRestoreStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [isImportingOld, setIsImportingOld] = useState(false);
   const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [oldCsvFile, setOldCsvFile] = useState<{
     fileName: string;
@@ -358,11 +360,18 @@ function SettingsForm({ book }: { book: Book }) {
                 if (!file) return;
                 const reader = new FileReader();
                 reader.onload = () => {
-                  const csvText = String(reader.result || '');
-                  const parseResult = parseOldEntriesCsv(csvText);
-                  setOldCsvFile({ fileName: file.name, csvText, parseResult });
-                  setOldBackupDone(false);
-                  setOldImportResult(null);
+                  try {
+                    const csvText = String(reader.result || '');
+                    const parseResult = parseOldEntriesCsv(csvText);
+                    setOldCsvFile({ fileName: file.name, csvText, parseResult });
+                    setOldBackupDone(false);
+                    setOldImportResult(null);
+                  } catch {
+                    setOldImportResult({
+                      ok: false,
+                      message: 'CSV file padhne mein dikkat aayi — file check karein.',
+                    });
+                  }
                 };
                 reader.readAsText(file);
                 e.target.value = '';
@@ -499,25 +508,74 @@ function SettingsForm({ book }: { book: Book }) {
 
                   <button
                     type="button"
-                    onClick={() => {
-                      const res = importOldEntriesFromCsv(oldCsvFile.csvText, oldCsvFile.fileName);
-                      if (!res.ok) {
+                    disabled={isImportingOld || Boolean(csvImportProgress)}
+                    onClick={async () => {
+                      if (isImportingOld || csvImportProgress) return;
+                      setIsImportingOld(true);
+                      setOldImportResult(null);
+                      try {
+                        const res = await importOldEntriesFromCsv(
+                          oldCsvFile.csvText,
+                          oldCsvFile.fileName
+                        );
+                        if (!res.ok) {
+                          setOldImportResult({
+                            ok: false,
+                            message: res.error || 'Import fail ho gaya.',
+                          });
+                          return;
+                        }
+                        setOldImportResult({
+                          ok: true,
+                          message: `${res.importedCount} entries import ho gayi! (${res.matchedPartiesCount} matched, ${res.newPartiesCount} nayi parties, ${res.removedOpeningCount} Opening Balance hataye gaye)`,
+                        });
+                        setOldCsvFile(null);
+                      } catch (err) {
                         setOldImportResult({
                           ok: false,
-                          message: res.error || 'Import fail ho gaya.',
+                          message: `Import error: ${err instanceof Error ? err.message : 'Unknown error'}. Duplicate guard nahi laga — dubara try karein.`,
                         });
-                        return;
+                      } finally {
+                        setIsImportingOld(false);
                       }
-                      setOldImportResult({
-                        ok: true,
-                        message: `${res.importedCount} entries import ho gayi! (${res.matchedPartiesCount} matched, ${res.newPartiesCount} nayi parties, ${res.removedOpeningCount} Opening Balance hataye gaye)`,
-                      });
-                      setOldCsvFile(null);
                     }}
-                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm"
+                    className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-sm"
                   >
-                    2. {oldImportPlan.entriesToImport.length} Entries Import Karein
+                    {csvImportProgress
+                      ? `Background mein upload ho raha hai (${csvImportProgress.doneEntries}/${csvImportProgress.totalEntries} • Batch ${csvImportProgress.doneChunks}/${csvImportProgress.totalChunks})...`
+                      : isImportingOld
+                      ? 'Batches taiyaar ho rahe hain...'
+                      : `2. ${oldImportPlan.entriesToImport.length} Entries Import Karein`}
                   </button>
+
+                  {csvImportProgress && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span>
+                          {csvImportProgress.phase === 'applying'
+                            ? 'Final save ho raha hai...'
+                            : `Batch ${csvImportProgress.doneChunks + 1}/${csvImportProgress.totalChunks} bheja ja raha hai`}
+                        </span>
+                        <span>
+                          {csvImportProgress.doneEntries}/{csvImportProgress.totalEntries}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-amber-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 transition-all duration-300"
+                          style={{
+                            width: `${
+                              csvImportProgress.totalEntries > 0
+                                ? Math.round(
+                                    (csvImportProgress.doneEntries / csvImportProgress.totalEntries) * 100
+                                  )
+                                : 0
+                            }%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}
