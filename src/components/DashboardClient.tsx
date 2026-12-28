@@ -98,6 +98,7 @@ export function DashboardClient() {
   const [newInterestEnabled, setNewInterestEnabled] = useState(false);
   const [newGraceDays, setNewGraceDays] = useState(String(activeBook.defaultPolicy.graceValue));
   const [newRatePercent, setNewRatePercent] = useState(String(activeBook.defaultPolicy.ratePercent));
+  const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
 
   // Add book form state
   const [bookName, setBookName] = useState('');
@@ -173,7 +174,21 @@ export function DashboardClient() {
     });
   }, [partySummaries, tab, search, partySortBy]);
 
+  const duplicateNameParty = useMemo(() => {
+    const normalized = newName.trim().toLowerCase();
+    if (!normalized) return null;
+    return (
+      parties.find(
+        (p) =>
+          p.bookId === activeBook.id &&
+          !p.isDeleted &&
+          p.name.trim().toLowerCase() === normalized
+      ) ?? null
+    );
+  }, [parties, activeBook.id, newName]);
+
   const openAddPartyModal = () => {
+    setDuplicateConfirmed(false);
     setNewInterestEnabled(false);
     setNewGraceDays(String(activeBook.defaultPolicy.graceValue));
     setNewRatePercent(String(activeBook.defaultPolicy.ratePercent));
@@ -184,6 +199,7 @@ export function DashboardClient() {
     e.preventDefault();
     const cleanPhone = newPhone.replace(/\D/g, '');
     if (!newName.trim() || cleanPhone.length !== 10) return;
+    if (duplicateNameParty && !duplicateConfirmed) return;
     const openingPaise = newOpeningRs ? Math.round((Number(newOpeningRs) || 0) * 100) : 0;
     const newId = addParty({
       bookId: activeBook.id,
@@ -459,7 +475,7 @@ export function DashboardClient() {
       </div>
 
       {/* Simple Khatabook-Style Party List: Naam, Last Date, Amount, Hara/Peela/Laal Nishan */}
-      <div className="flex-1 px-4 space-y-2 pb-40">
+      <div className="flex-1 px-4 space-y-2 pb-48">
         {showInitialLoading ? (
           <div className="text-center py-10 bg-white rounded-xl border border-slate-200 text-xs text-slate-500">
             Data load ho raha hai...
@@ -548,11 +564,11 @@ export function DashboardClient() {
             );
           })
         )}
-        <div className="h-24" aria-hidden="true" />
+        <div className="h-32" aria-hidden="true" />
       </div>
 
-      {/* Bottom Docked Add Customer Bar (leaves space on right for Glodu above BottomNav) */}
-      <div className="fixed bottom-[59px] left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-2.5 pr-20">
+      {/* Bottom Docked Add Customer Bar (leaves wide space on right for Glodu above BottomNav) */}
+      <div className="fixed bottom-[59px] left-1/2 -translate-x-1/2 z-30 w-full max-w-md bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-2.5 pr-24">
         <button
           onClick={openAddPartyModal}
           className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl shadow-sm font-bold text-sm transition-transform active:scale-95"
@@ -670,10 +686,45 @@ export function DashboardClient() {
                   type="text"
                   required
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    setDuplicateConfirmed(false);
+                  }}
                   placeholder="Jaise: Ramesh Kumar"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"
                 />
+                {duplicateNameParty && (
+                  <div className="mt-2 bg-amber-50 border border-amber-300 rounded-xl p-2.5 space-y-1.5">
+                    <div className="flex items-start gap-1.5 text-xs font-bold text-amber-900">
+                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        &quot;{duplicateNameParty.name}&quot; naam ki party pehle se maujood hai
+                        {duplicateNameParty.phone ? ` (${duplicateNameParty.phone})` : ''}.
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-xs font-semibold text-amber-950 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={duplicateConfirmed}
+                          onChange={(e) => setDuplicateConfirmed(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                        <span>Phir bhi nayi party banayein</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddParty(false);
+                          router.push(`/party/${duplicateNameParty.id}`);
+                        }}
+                        className="text-[11px] font-bold text-teal-800 underline shrink-0"
+                      >
+                        Purani Kholein →
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">

@@ -24,7 +24,7 @@ export function GloduButton() {
       target="_blank"
       rel="noopener noreferrer"
       aria-label="Open Glodu AI Assistant"
-      className={`fixed ${bottomClass} right-3 md:right-[calc(50%-13.25rem)] z-30 flex flex-col items-center gap-0.5 group`}
+      className={`fixed ${bottomClass} right-3.5 md:right-[calc(50%-13.25rem)] z-40 flex flex-col items-center gap-0.5 group`}
     >
       <div className="h-11 w-11 rounded-full overflow-hidden bg-white shadow-lg border-2 border-emerald-500 transition-transform active:scale-95">
         <img

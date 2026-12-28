@@ -42,6 +42,7 @@ function ReportsContent() {
     books,
     transactions,
     cashbookEntries,
+    purgedPartyIds,
     activeBookId,
     getPartyBalance,
     hydrateFromServer,
@@ -93,19 +94,35 @@ function ReportsContent() {
 
   const partyMap = useMemo(() => new Map(parties.map((p) => [p.id, p])), [parties]);
 
+  const activeBookParties = useMemo(() => {
+    const purgedSet = new Set(purgedPartyIds);
+    return parties.filter(
+      (p) => p.bookId === resolvedBookId && !p.isArchived && !p.isDeleted && !purgedSet.has(p.id)
+    );
+  }, [parties, resolvedBookId, purgedPartyIds]);
+
+  const effectivePartyFilter =
+    partyFilter === 'all' || activeBookParties.some((p) => p.id === partyFilter)
+      ? partyFilter
+      : 'all';
+
+  const selectedParty =
+    effectivePartyFilter !== 'all' ? partyMap.get(effectivePartyFilter) ?? null : null;
+
   const filteredTransactions = useMemo(() => {
+    const purgedSet = new Set(purgedPartyIds);
     return transactions
       .filter((t) => {
         if (t.bookId !== resolvedBookId || t.archivedFromUi) return false;
         const party = partyMap.get(t.partyId);
-        if (!party || party.isArchived || party.isDeleted) return false;
+        if (!party || party.isArchived || party.isDeleted || purgedSet.has(party.id)) return false;
         if (t.entryDate < dateRange.from || t.entryDate > dateRange.to) return false;
-        if (partyFilter !== 'all' && t.partyId !== partyFilter) return false;
+        if (effectivePartyFilter !== 'all' && t.partyId !== effectivePartyFilter) return false;
         if (txTypeFilter !== 'all' && t.direction !== txTypeFilter) return false;
         return true;
       })
       .sort((a, b) => b.entryDate.localeCompare(a.entryDate));
-  }, [transactions, resolvedBookId, partyMap, dateRange, partyFilter, txTypeFilter]);
+  }, [transactions, resolvedBookId, partyMap, purgedPartyIds, dateRange, effectivePartyFilter, txTypeFilter]);
 
   const filteredCashbook = useMemo(() => {
     return cashbookEntries
@@ -146,12 +163,20 @@ function ReportsContent() {
   }, [filteredCashbook]);
 
   const bookCustomers = useMemo(
-    () => parties.filter((p) => p.bookId === resolvedBookId && p.type === 'customer' && !p.isArchived && !p.isDeleted),
-    [parties, resolvedBookId]
+    () => activeBookParties.filter((p) => p.type === 'customer'),
+    [activeBookParties]
+  );
+
+  const summaryCustomers = useMemo(
+    () =>
+      effectivePartyFilter === 'all'
+        ? bookCustomers
+        : bookCustomers.filter((p) => p.id === effectivePartyFilter),
+    [bookCustomers, effectivePartyFilter]
   );
 
   const defaulters = useMemo(() => {
-    return bookCustomers
+    return summaryCustomers
       .map((p) => {
         const balance = getPartyBalance(p.id);
         const trust = computeTrustScore(p, transactions, balance);
@@ -159,7 +184,7 @@ function ReportsContent() {
       })
       .filter((x) => x.balance.totalDuePaise > 0)
       .sort((a, b) => b.balance.totalDuePaise - a.balance.totalDuePaise);
-  }, [bookCustomers, getPartyBalance, transactions]);
+  }, [summaryCustomers, getPartyBalance, transactions]);
 
   const ageing = useMemo(() => {
     const buckets = { '0-15': 0, '16-30': 0, '31-60': 0, '60+': 0 };
@@ -369,18 +394,16 @@ function ReportsContent() {
           {reportTab === 'transactions' ? (
             <div className="grid grid-cols-2 gap-2">
               <select
-                value={partyFilter}
+                value={effectivePartyFilter}
                 onChange={(e) => setPartyFilter(e.target.value)}
                 className="px-2.5 py-2 border border-slate-300 rounded-lg text-xs bg-white"
               >
                 <option value="all">All Parties</option>
-                {parties
-                  .filter((p) => p.bookId === resolvedBookId && !p.isArchived && !p.isDeleted)
-                  .map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
+                {activeBookParties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
               </select>
               <select
                 value={txTypeFilter}
@@ -410,7 +433,7 @@ function ReportsContent() {
           <>
             <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-2.5">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Collection Summary ({formatDateIN(dateRange.from)} - {formatDateIN(dateRange.to)})
+                Collection Summary {selectedParty ? `(${selectedParty.name})` : ''} · {formatDateIN(dateRange.from)} - {formatDateIN(dateRange.to)}
               </h2>
               <div className="text-xl font-extrabold text-emerald-700">
                 {showInitialLoading ? '...' : formatRupees(collectionStats.total)}
