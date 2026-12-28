@@ -261,4 +261,128 @@ describe('useUdhaarStore CSV import duplicate guard & batch resilience', () => {
       });
     }
   });
+
+  it('skips queued entries already present on server and batches remaining entries in 300-row chunks with progress', async () => {
+    const pId = '22222222-2222-4222-8222-222222222222';
+    useUdhaarStore.setState({ parties: [] });
+    const originalWindow = globalThis.window;
+    const lsMap = new Map<string, string>();
+    const serverIds = Array.from({ length: 100 }, (_, i) => `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`);
+    const newIds = Array.from({ length: 350 }, (_, i) => `55555555-5555-4555-8555-${String(i).padStart(12, '0')}`);
+
+    const queuedItems = [...serverIds, ...newIds].map((id) => ({
+      type: 'ADD_TRANSACTION',
+      payload: {
+        id,
+        bookId: 'book-pgs',
+        partyId: pId,
+        direction: 'gave',
+        amountPaise: 1000,
+        entryDate: '2026-10-10',
+      },
+    }));
+    lsMap.set('udhaar_offline_queue', JSON.stringify(queuedItems));
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: {
+          getItem: vi.fn((k: string) => lsMap.get(k) ?? null),
+          setItem: vi.fn((k: string, v: string) => {
+            lsMap.set(k, v);
+          }),
+          removeItem: vi.fn((k: string) => {
+            lsMap.delete(k);
+          }),
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const postedBatchCounts: number[] = [];
+      const postedTxIds = new Set<string>();
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/api/sync?light=1')) {
+          return new Response(
+            JSON.stringify({
+              books: [{ id: 'book-pgs', name: 'Premium General Store', shop_name: 'Kathua Fresh' }],
+              parties: [
+                {
+                  id: pId,
+                  book_id: 'book-pgs',
+                  type: 'customer',
+                  name: 'Party',
+                  phone: '9876543210',
+                },
+              ],
+              transactions: serverIds.map((id) => ({
+                id,
+                book_id: 'book-pgs',
+                party_id: pId,
+                direction: 'gave',
+                amount_paise: 1000,
+                entry_date: '2026-10-10',
+                created_at: '2026-12-28T18:57:00.000Z',
+              })),
+              adjustments: [],
+              totalTransactions: serverIds.length,
+              hasMoreTransactions: false,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.endsWith('/api/sync') && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body ?? '{}'));
+          const txs = body?.payload?.transactions ?? [];
+          postedBatchCounts.push(txs.length);
+          for (const t of txs) postedTxIds.add(t.id);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ auditLogs: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      await useUdhaarStore.getState().hydrateFromServer(true);
+
+      // 350 missing sent in 300 + 50 batches; 100 already-on-server entries NEVER re-sent
+      expect(postedBatchCounts).toEqual([300, 50]);
+      for (const sid of serverIds) expect(postedTxIds.has(sid)).toBe(false);
+      expect(postedTxIds.size).toBe(350);
+      expect(useUdhaarStore.getState().syncStatus).toBe('connected');
+      expect(useUdhaarStore.getState().syncProgress).toBeNull();
+      expect(useUdhaarStore.getState().pendingSyncCount).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it('never hangs on Syncing forever — aborts with visible error message on timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      globalThis.fetch = vi.fn((_url, init) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      }) as typeof fetch;
+
+      const syncPromise = useUdhaarStore.getState().hydrateFromServer(true);
+      await vi.advanceTimersByTimeAsync(15_500);
+      await syncPromise;
+
+      expect(useUdhaarStore.getState().syncStatus).toBe('error');
+      expect(useUdhaarStore.getState().syncProgress).toBeNull();
+      expect(useUdhaarStore.getState().syncError).toContain('timeout');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

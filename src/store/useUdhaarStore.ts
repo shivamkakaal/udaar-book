@@ -400,7 +400,25 @@ export interface OldEntriesImportResult {
   error?: string;
 }
 
+export interface SyncProgress {
+  phase: 'downloading' | 'uploading';
+  sent: number;
+  total: number;
+  remaining: number;
+  batchDone?: number;
+  batchTotal?: number;
+  label: string;
+}
+
 const CSV_IMPORT_GUARD_VERSION = 2;
+const SYNC_TOTAL_TIMEOUT_MS = 30_000;
+const SYNC_REQUEST_TIMEOUT_MS = 15_000;
+const ADDITIVE_QUEUE_TYPES = new Set([
+  'ADD_PARTY',
+  'ADD_TRANSACTION',
+  'BATCH_SYNC',
+  'IMPORT_OLD_ENTRIES',
+]);
 
 interface UdhaarState {
   books: Book[];
@@ -418,6 +436,7 @@ interface UdhaarState {
   csvImportGuardVersion: number;
   hasLocalHydrated: boolean;
   csvImportProgress: CsvImportProgress | null;
+  syncProgress: SyncProgress | null;
   isHydrated: boolean;
   syncStatus: 'connected' | 'offline' | 'syncing' | 'error';
   syncError: string | null;
@@ -578,7 +597,7 @@ let idbOverflowQueueCache: QueuedSyncItem[] = [];
 export function readOfflineQueue(): QueuedSyncItem[] {
   if (typeof window === 'undefined') return [];
   try {
-    const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+    const raw = window.localStorage.getItem(OFFLINE_QUEUE_KEY);
     if (!raw) return idbOverflowQueueCache;
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : idbOverflowQueueCache;
@@ -591,7 +610,7 @@ async function readAllOfflineQueue(): Promise<QueuedSyncItem[]> {
   if (typeof window === 'undefined') return [];
   const lsQueue = (() => {
     try {
-      const raw = localStorage.getItem(OFFLINE_QUEUE_KEY);
+      const raw = window.localStorage.getItem(OFFLINE_QUEUE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? (parsed as QueuedSyncItem[]) : [];
@@ -626,7 +645,7 @@ function writeOfflineQueue(queue: QueuedSyncItem[]) {
   const serialized = JSON.stringify(queue);
   if (serialized.length < 200_000) {
     try {
-      localStorage.setItem(OFFLINE_QUEUE_KEY, serialized);
+      window.localStorage.setItem(OFFLINE_QUEUE_KEY, serialized);
       idbOverflowQueueCache = [];
       void removeIdbRaw(IDB_QUEUE_KEY);
       return;
@@ -933,6 +952,7 @@ export const useUdhaarStore = create<UdhaarState>()(
       csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
       hasLocalHydrated: false,
       csvImportProgress: null,
+      syncProgress: null,
       isHydrated: false,
       syncStatus: 'connected',
       syncError: null,
@@ -980,7 +1000,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           return;
         }
         if (isHydrating) {
-          if (!force && Date.now() - hydrateStartedAt < 20_000) return;
+          if (!force && Date.now() - hydrateStartedAt < SYNC_TOTAL_TIMEOUT_MS + 2000) return;
           if (activeHydrateController) {
             activeHydrateController.abort();
             activeHydrateController = null;
@@ -992,13 +1012,18 @@ export const useUdhaarStore = create<UdhaarState>()(
           return;
         }
 
-        const rawPreQueue = readOfflineQueue();
-        if (rawPreQueue.length > 0) {
+        const rawInitialQueue = await readAllOfflineQueue();
+        if (rawInitialQueue.length > 0) {
           const importedIds = detectImportedTxIds(get().transactions, get().auditLogs);
           const purgedPSet = new Set(get().purgedPartyIds);
           const purgedTSet = new Set(get().purgedTxIds);
-          const compacted = normalizeAndCoalesceQueue(rawPreQueue, importedIds, purgedPSet, purgedTSet);
-          if (compacted.length !== rawPreQueue.length || importedIds.size > 0) {
+          const compacted = normalizeAndCoalesceQueue(
+            rawInitialQueue,
+            importedIds,
+            purgedPSet,
+            purgedTSet
+          );
+          if (compacted.length !== rawInitialQueue.length || importedIds.size > 0) {
             writeOfflineQueue(compacted);
           }
         }
@@ -1008,6 +1033,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           set({
             syncStatus: 'offline',
             syncError: null,
+            syncProgress: null,
             pendingSyncCount: currentPending,
             isHydrated: true,
           });
@@ -1019,39 +1045,110 @@ export const useUdhaarStore = create<UdhaarState>()(
         activeHydrateController = controller;
         isHydrating = true;
         hydrateStartedAt = Date.now();
-        set({ syncStatus: 'syncing', syncError: null, pendingSyncCount: currentPending });
+        let timeoutErrorMsg: string | null = null;
+        let currentStageLabel = 'Server se connect ho raha hai';
+        const syncDeadlineTimer = setTimeout(() => {
+          timeoutErrorMsg = `Sync 30 second timeout (${currentStageLabel}) — internet slow hai ya server jawaab nahi de raha. Sync Now dabayein.`;
+          controller.abort();
+        }, SYNC_TOTAL_TIMEOUT_MS);
+
+        const fetchJsonWithTimeout = async (url: string): Promise<Response> => {
+          const reqController = new AbortController();
+          const onParentAbort = () => reqController.abort();
+          if (controller.signal.aborted) reqController.abort();
+          else controller.signal.addEventListener('abort', onParentAbort, { once: true });
+          const reqTimer = setTimeout(() => reqController.abort(), SYNC_REQUEST_TIMEOUT_MS);
+          try {
+            return await fetch(url, { signal: reqController.signal, cache: 'no-store' });
+          } catch (err) {
+            if (timeoutErrorMsg) throw new Error(timeoutErrorMsg);
+            if (err instanceof Error && err.name === 'AbortError' && !controller.signal.aborted) {
+              throw new Error(`Request 15s timeout (${currentStageLabel})`);
+            }
+            throw err;
+          } finally {
+            clearTimeout(reqTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
+          }
+        };
+
+        set({
+          syncStatus: 'syncing',
+          syncError: null,
+          pendingSyncCount: currentPending,
+          syncProgress: {
+            phase: 'downloading',
+            sent: 0,
+            total: 0,
+            remaining: currentPending,
+            label: currentStageLabel,
+          },
+        });
+
         try {
           if (inFlightSyncPromises.size > 0) {
-            await Promise.allSettled(Array.from(inFlightSyncPromises));
+            await Promise.race([
+              Promise.allSettled(Array.from(inFlightSyncPromises)),
+              new Promise<void>((resolve) => setTimeout(resolve, 6000)),
+            ]);
           }
           if (myEpoch !== syncEpoch) return;
 
-          const flushRes = await flushOfflineQueue(controller.signal);
-          if (myEpoch !== syncEpoch) return;
-          if (flushRes.remaining > 0) {
-            set({
-              isHydrated: true,
-              pendingSyncCount: flushRes.remaining,
-              syncError: flushRes.lastError,
-              syncStatus: isBrowserOffline()
-                  ? 'offline'
-                  : flushRes.lastError
-                  ? 'error'
-                  : 'connected',
-            });
-            return;
+          // Phase 1: Flush ONLY non-additive mutations (edits/voids/deletes/policy/restore) first;
+          // keep additive entries until Phase 3 checks what is already on Supabase (never re-send synced entries).
+          const allQueued = await readAllOfflineQueue();
+          const mutationQueue = allQueued.filter((item) => !ADDITIVE_QUEUE_TYPES.has(item.type));
+          const additiveQueue = allQueued.filter((item) => ADDITIVE_QUEUE_TYPES.has(item.type));
+
+          if (mutationQueue.length > 0) {
+            currentStageLabel = 'Edits/updates sync ho rahe hain';
+            for (let i = 0; i < mutationQueue.length; i++) {
+              if (controller.signal.aborted || myEpoch !== syncEpoch) {
+                throw new Error(timeoutErrorMsg ?? 'Sync cancelled');
+              }
+              set({
+                syncProgress: {
+                  phase: 'uploading',
+                  sent: i,
+                  total: mutationQueue.length,
+                  remaining: mutationQueue.length - i,
+                  label: currentStageLabel,
+                },
+              });
+              const mRes = await sendSyncItem(mutationQueue[i], controller.signal);
+              if (!mRes.ok) {
+                const unsentMutations = mutationQueue.slice(i);
+                writeOfflineQueue(
+                  coalesceSyncQueue([...unsentMutations, ...additiveQueue], 200, 300)
+                );
+                const errText = timeoutErrorMsg ?? mRes.error ?? 'Update sync failed';
+                set({
+                  isHydrated: true,
+                  pendingSyncCount: currentPendingCount(),
+                  syncError: errText,
+                  syncProgress: null,
+                  syncStatus: isBrowserOffline() ? 'offline' : 'error',
+                });
+                if (!isBrowserOffline()) scheduleSyncRetry();
+                return;
+              }
+            }
+            writeOfflineQueue(additiveQueue);
           }
 
-          const fetchTimer = setTimeout(() => controller.abort(), 20000);
-          let res: Response;
-          try {
-            res = await fetch('/api/sync?light=1&txLimit=1500', {
-              signal: controller.signal,
-              cache: 'no-store',
-            });
-          } finally {
-            clearTimeout(fetchTimer);
-          }
+          // Phase 2: Download server snapshot (2000/page, max 2 concurrent pages) so we know every ID already on Supabase
+          currentStageLabel = 'Server se book & parties load ho rahi hain';
+          set({
+            syncProgress: {
+              phase: 'downloading',
+              sent: 0,
+              total: 0,
+              remaining: currentPendingCount(),
+              label: currentStageLabel,
+            },
+          });
+
+          const res = await fetchJsonWithTimeout('/api/sync?light=1&txLimit=2000');
           if (myEpoch !== syncEpoch) return;
           if (!res.ok) {
             let errMsg = `Sync failed (HTTP ${res.status})`;
@@ -1064,10 +1161,11 @@ export const useUdhaarStore = create<UdhaarState>()(
             set({
               syncStatus: isBrowserOffline() ? 'offline' : 'error',
               syncError: errMsg,
+              syncProgress: null,
               pendingSyncCount: currentPendingCount(),
               isHydrated: true,
             });
-            scheduleSyncRetry();
+            if (!isBrowserOffline()) scheduleSyncRetry();
             return;
           }
           const data = await res.json();
@@ -1076,31 +1174,42 @@ export const useUdhaarStore = create<UdhaarState>()(
             set({
               isHydrated: true,
               syncStatus: isBrowserOffline() ? 'offline' : 'connected',
+              syncProgress: null,
               pendingSyncCount: currentPendingCount(),
             });
             return;
           }
 
-          // Fetch ALL remaining server transaction pages so PostgREST 1000-row limit
-          // never truncates data or causes false "missing" sync regeneration on reload.
           let allServerTxs: Record<string, unknown>[] = Array.isArray(data.transactions)
             ? [...(data.transactions as Record<string, unknown>[])]
             : [];
           if (data.hasMoreTransactions && typeof data.totalTransactions === 'number') {
             const totalTxs = Number(data.totalTransactions);
             const pageOffsets: number[] = [];
-            for (let off = allServerTxs.length; off < totalTxs; off += 1500) {
+            for (let off = allServerTxs.length; off < totalTxs; off += 2000) {
               pageOffsets.push(off);
             }
-            if (pageOffsets.length > 0) {
-              const extraPages = await Promise.all(
-                pageOffsets.map(async (off) => {
-                  const r = await fetch(`/api/sync?txOnly=1&txOffset=${off}&txLimit=1500`, {
-                    signal: controller.signal,
-                    cache: 'no-store',
-                  });
+            // Fetch 2 pages at a time instead of saturating mobile connections with 5+ parallel fetches
+            for (let idx = 0; idx < pageOffsets.length; idx += 2) {
+              if (controller.signal.aborted || myEpoch !== syncEpoch) {
+                throw new Error(timeoutErrorMsg ?? 'Sync cancelled');
+              }
+              currentStageLabel = `Server entries load (${allServerTxs.length}/${totalTxs})`;
+              set({
+                syncProgress: {
+                  phase: 'downloading',
+                  sent: allServerTxs.length,
+                  total: totalTxs,
+                  remaining: Math.max(0, totalTxs - allServerTxs.length),
+                  label: 'Server entries check ho rahi hain',
+                },
+              });
+              const sliceOffsets = pageOffsets.slice(idx, idx + 2);
+              const pairPages = await Promise.all(
+                sliceOffsets.map(async (off) => {
+                  const r = await fetchJsonWithTimeout(`/api/sync?txOnly=1&txOffset=${off}&txLimit=2000`);
                   if (!r.ok) {
-                    throw new Error(`Sync pagination failed (${r.status})`);
+                    throw new Error(`Sync pagination failed (HTTP ${r.status})`);
                   }
                   const pageJson = await r.json();
                   return Array.isArray(pageJson?.transactions)
@@ -1109,7 +1218,7 @@ export const useUdhaarStore = create<UdhaarState>()(
                 })
               );
               if (myEpoch !== syncEpoch) return;
-              allServerTxs = allServerTxs.concat(...extraPages);
+              allServerTxs = allServerTxs.concat(...pairPages);
             }
           }
           data.transactions = allServerTxs;
@@ -1127,6 +1236,34 @@ export const useUdhaarStore = create<UdhaarState>()(
 
           let localParties = get().parties;
           let localTransactions = markImportedTransactions(get().transactions, get().auditLogs);
+
+          // Collect entries queued inside additiveQueue (ADD_PARTY / ADD_TRANSACTION / BATCH_SYNC / IMPORT_OLD_ENTRIES)
+          const queuedExtraParties: Party[] = [];
+          const queuedExtraTxs: Transaction[] = [];
+          const queuedRemovedOpeningIds: string[] = [];
+          for (const item of additiveQueue) {
+            const p = (item.payload ?? {}) as Record<string, unknown>;
+            if (item.type === 'ADD_PARTY' && p.id) {
+              queuedExtraParties.push(p as unknown as Party);
+            } else if (item.type === 'ADD_TRANSACTION' && p.id) {
+              queuedExtraTxs.push(p as unknown as Transaction);
+            } else if (item.type === 'BATCH_SYNC') {
+              if (Array.isArray(p.parties)) queuedExtraParties.push(...(p.parties as Party[]));
+              if (Array.isArray(p.transactions)) queuedExtraTxs.push(...(p.transactions as Transaction[]));
+              if (Array.isArray(p.removedOpeningTxIds)) {
+                queuedRemovedOpeningIds.push(...(p.removedOpeningTxIds as string[]).map(String));
+              }
+            } else if (item.type === 'IMPORT_OLD_ENTRIES') {
+              if (Array.isArray(p.newParties)) queuedExtraParties.push(...(p.newParties as Party[]));
+              if (Array.isArray(p.newTransactions)) {
+                queuedExtraTxs.push(...(p.newTransactions as Transaction[]));
+              }
+              if (Array.isArray(p.removedOpeningTxIds)) {
+                queuedRemovedOpeningIds.push(...(p.removedOpeningTxIds as string[]).map(String));
+              }
+            }
+          }
+          for (const rid of queuedRemovedOpeningIds) purgedTxSet.add(rid);
 
           // Rescue any pre-migration localStorage or IDB rescue entries BEFORE replacing with server snapshot
           let hadLegacyRescue = false;
@@ -1147,11 +1284,26 @@ export const useUdhaarStore = create<UdhaarState>()(
               // ignore storage read error
             }
           }
-          if (rescueCandidates.length > 0) {
+
+          if (rescueCandidates.length > 0 || queuedExtraParties.length > 0 || queuedExtraTxs.length > 0) {
             const seenPartyIds = new Set(localParties.map((p) => p.id));
             const seenTxIds = new Set(localTransactions.map((t) => t.id));
             const extraParties: Party[] = [];
             const extraTxs: Transaction[] = [];
+
+            for (const p of queuedExtraParties) {
+              if (p?.id && !seenPartyIds.has(p.id)) {
+                seenPartyIds.add(p.id);
+                extraParties.push(p);
+              }
+            }
+            for (const t of queuedExtraTxs) {
+              if (t?.id && !seenTxIds.has(t.id)) {
+                seenTxIds.add(t.id);
+                extraTxs.push(t);
+              }
+            }
+
             for (const raw of rescueCandidates) {
               try {
                 const parsed = JSON.parse(raw) as { state?: Partial<UdhaarState> };
@@ -1183,6 +1335,7 @@ export const useUdhaarStore = create<UdhaarState>()(
               );
             }
           }
+
           const partyIdRemap = new Map<string, string>();
           let reconcileError: string | null = null;
 
@@ -1207,93 +1360,117 @@ export const useUdhaarStore = create<UdhaarState>()(
             set({ parties: remappedLocalParties, transactions: remappedLocalTxs });
           }
 
-          const uploadedParties: Party[] = [];
-          const missingParties = remappedLocalParties.filter(
-            (p) => !serverPartyIds.has(p.id) && !purgedPartySet.has(p.id)
-          );
-          if (missingParties.length > 0) {
-            for (let i = 0; i < missingParties.length; i += 200) {
-              const chunk = missingParties.slice(i, i + 200).map((p) => ({
-                ...p,
-                bookId: primaryBookId,
-              }));
-              const resBatch = await sendSyncItem(
-                {
-                  type: 'BATCH_SYNC',
-                  payload: { bookId: primaryBookId, parties: chunk, transactions: [] },
-                },
-                controller.signal
-              );
-              if (!resBatch.ok) {
-                reconcileError = resBatch.error ?? 'Party batch sync failed';
-                const remainingChunks: QueuedSyncItem[] = [];
-                for (let j = i; j < missingParties.length; j += 200) {
-                  remainingChunks.push({
-                    type: 'BATCH_SYNC',
-                    payload: {
-                      bookId: primaryBookId,
-                      parties: missingParties.slice(j, j + 200).map((p) => ({
-                        ...p,
-                        bookId: primaryBookId,
-                      })),
-                      transactions: [],
-                    },
-                  });
-                }
-                const existingQ = readOfflineQueue();
-                writeOfflineQueue(coalesceSyncQueue([...existingQ, ...remainingChunks], 200, 250));
-                break;
-              }
-              uploadedParties.push(...chunk);
+          // Phase 3: Filter out EVERY party/tx already on server so we NEVER re-send synced data
+          const missingPartiesMap = new Map<string, Party>();
+          for (const p of remappedLocalParties) {
+            if (!serverPartyIds.has(p.id) && !purgedPartySet.has(p.id)) {
+              missingPartiesMap.set(p.id, { ...p, bookId: primaryBookId });
             }
           }
+          const missingParties = Array.from(missingPartiesMap.values());
 
           const validReconcilePartyIds = new Set<string>([
             ...serverPartyIds,
-            ...uploadedParties.map((p) => p.id),
+            ...missingParties.map((p) => p.id),
           ]);
-          const uploadedTxs: Transaction[] = [];
-          const missingTxs = remappedLocalTxs.filter(
-            (tx) =>
+          const missingTxsMap = new Map<string, Transaction>();
+          for (const tx of remappedLocalTxs) {
+            if (
               !serverTxIds.has(tx.id) &&
               !purgedTxSet.has(tx.id) &&
               !purgedPartySet.has(tx.partyId) &&
               validReconcilePartyIds.has(tx.partyId)
-          );
-          if (missingTxs.length > 0 && !reconcileError) {
-            for (let i = 0; i < missingTxs.length; i += 250) {
-              const chunk = missingTxs.slice(i, i + 250).map((tx) => ({
-                ...tx,
-                bookId: primaryBookId,
-              }));
-              const resBatch = await sendSyncItem(
-                {
-                  type: 'BATCH_SYNC',
-                  payload: { bookId: primaryBookId, parties: [], transactions: chunk },
-                },
-                controller.signal
-              );
-              if (!resBatch.ok) {
-                reconcileError = resBatch.error ?? 'Entry batch sync failed';
-                const remainingChunks: QueuedSyncItem[] = [];
-                for (let j = i; j < missingTxs.length; j += 250) {
-                  remainingChunks.push({
-                    type: 'BATCH_SYNC',
-                    payload: {
-                      bookId: primaryBookId,
-                      parties: [],
-                      transactions: missingTxs.slice(j, j + 250).map((tx) => ({
-                        ...tx,
-                        bookId: primaryBookId,
-                      })),
-                    },
-                  });
-                }
-                const existingQ = readOfflineQueue();
-                writeOfflineQueue(coalesceSyncQueue([...existingQ, ...remainingChunks], 200, 250));
+            ) {
+              missingTxsMap.set(tx.id, { ...tx, bookId: primaryBookId });
+            }
+          }
+          const missingTxs = Array.from(missingTxsMap.values());
+
+          // Phase 4: Build clean 200-party / 300-tx batches & drop already-synced queue items immediately
+          const uploadBatches: Array<{
+            item: QueuedSyncItem;
+            parties: Party[];
+            txs: Transaction[];
+            count: number;
+          }> = [];
+          for (let i = 0; i < missingParties.length; i += 200) {
+            const pSlice = missingParties.slice(i, i + 200);
+            uploadBatches.push({
+              item: {
+                type: 'BATCH_SYNC',
+                payload: { bookId: primaryBookId, parties: pSlice, transactions: [] },
+              },
+              parties: pSlice,
+              txs: [],
+              count: pSlice.length,
+            });
+          }
+          for (let i = 0; i < missingTxs.length; i += 300) {
+            const tSlice = missingTxs.slice(i, i + 300);
+            uploadBatches.push({
+              item: {
+                type: 'BATCH_SYNC',
+                payload: { bookId: primaryBookId, parties: [], transactions: tSlice },
+              },
+              parties: [],
+              txs: tSlice,
+              count: tSlice.length,
+            });
+          }
+
+          // Persist ONLY genuinely missing batches in queue (immediately clears already-synced entries!)
+          writeOfflineQueue(uploadBatches.map((b) => b.item));
+
+          const uploadedParties: Party[] = [];
+          const uploadedTxs: Transaction[] = [];
+          const totalToUpload = missingParties.length + missingTxs.length;
+          let sentToServerCount = 0;
+
+          if (uploadBatches.length > 0) {
+            for (let i = 0; i < uploadBatches.length; i++) {
+              if (controller.signal.aborted || myEpoch !== syncEpoch) {
+                reconcileError = timeoutErrorMsg ?? 'Sync cancelled';
                 break;
               }
-              uploadedTxs.push(...chunk);
+              const batch = uploadBatches[i];
+              const remainingBefore = Math.max(0, totalToUpload - sentToServerCount);
+              currentStageLabel = `Batch ${i + 1}/${uploadBatches.length} upload (${sentToServerCount}/${totalToUpload})`;
+              set({
+                pendingSyncCount: remainingBefore,
+                syncProgress: {
+                  phase: 'uploading',
+                  sent: sentToServerCount,
+                  total: totalToUpload,
+                  remaining: remainingBefore,
+                  batchDone: i,
+                  batchTotal: uploadBatches.length,
+                  label: 'Pending entries Supabase par bhej rahe hain',
+                },
+              });
+
+              const resBatch = await sendSyncItem(batch.item, controller.signal);
+              if (!resBatch.ok) {
+                reconcileError = timeoutErrorMsg ?? resBatch.error ?? 'Batch sync failed';
+                writeOfflineQueue(uploadBatches.slice(i).map((b) => b.item));
+                break;
+              }
+              uploadedParties.push(...batch.parties);
+              uploadedTxs.push(...batch.txs);
+              sentToServerCount += batch.count;
+              const remainingAfter = Math.max(0, totalToUpload - sentToServerCount);
+              writeOfflineQueue(uploadBatches.slice(i + 1).map((b) => b.item));
+              set({
+                pendingSyncCount: remainingAfter,
+                syncProgress: {
+                  phase: 'uploading',
+                  sent: sentToServerCount,
+                  total: totalToUpload,
+                  remaining: remainingAfter,
+                  batchDone: i + 1,
+                  batchTotal: uploadBatches.length,
+                  label: 'Pending entries Supabase par bhej rahe hain',
+                },
+              });
             }
           }
 
@@ -1302,9 +1479,10 @@ export const useUdhaarStore = create<UdhaarState>()(
               isHydrated: true,
               syncStatus: isBrowserOffline() ? 'offline' : 'error',
               syncError: reconcileError,
+              syncProgress: null,
               pendingSyncCount: currentPendingCount(),
             });
-            scheduleSyncRetry();
+            if (!isBrowserOffline()) scheduleSyncRetry();
             return;
           }
 
@@ -1313,6 +1491,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             await removeIdbRaw(LEGACY_RESCUE_KEY);
             safeLocalRemove('udhaar_book_storage');
           }
+          writeOfflineQueue([]);
 
           const prevBooksMap = new Map(get().books.map((b) => [b.id, b]));
           let serverMessageSettings:
@@ -1492,6 +1671,7 @@ export const useUdhaarStore = create<UdhaarState>()(
             isHydrated: true,
             syncStatus: 'connected',
             syncError: null,
+            syncProgress: null,
             syncJustCompleted: true,
             pendingSyncCount: currentPendingCount(),
             lastSyncAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
@@ -1526,11 +1706,14 @@ export const useUdhaarStore = create<UdhaarState>()(
           set({
             isHydrated: true,
             pendingSyncCount: currentPendingCount(),
+            syncProgress: null,
             syncStatus: offline ? 'offline' : 'error',
             syncError: offline
               ? null
+              : timeoutErrorMsg
+              ? timeoutErrorMsg
               : err instanceof Error && err.name === 'AbortError'
-              ? 'Sync timeout — Sync Now dabayein ya retry wait karein'
+              ? `Sync timeout (${currentStageLabel}) — Sync Now dabayein ya retry wait karein`
               : err instanceof Error
               ? err.message
               : 'Sync error',
@@ -1539,9 +1722,21 @@ export const useUdhaarStore = create<UdhaarState>()(
             scheduleSyncRetry();
           }
         } finally {
+          clearTimeout(syncDeadlineTimer);
           if (activeHydrateController === controller) {
             activeHydrateController = null;
             isHydrating = false;
+          }
+          if (myEpoch === syncEpoch && useUdhaarStore.getState().syncStatus === 'syncing') {
+            useUdhaarStore.setState({
+              isHydrated: true,
+              syncStatus: isBrowserOffline() ? 'offline' : 'error',
+              syncError:
+                useUdhaarStore.getState().syncError ??
+                timeoutErrorMsg ??
+                'Sync ruk gaya — Sync Now dabayein.',
+              syncProgress: null,
+            });
           }
         }
       },
@@ -2804,6 +2999,7 @@ export const useUdhaarStore = create<UdhaarState>()(
           csvImportGuardVersion: CSV_IMPORT_GUARD_VERSION,
           hasLocalHydrated: true,
           csvImportProgress: null,
+          syncProgress: null,
           autoSendMessage: persisted.autoSendDefaultV5
             ? Boolean(persisted.autoSendMessage)
             : true,

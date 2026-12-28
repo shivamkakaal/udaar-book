@@ -10,12 +10,27 @@ export const IDB_QUEUE_KEY = 'udhaar_offline_queue_v1';
 // In-memory fallback only when IndexedDB is unavailable; never writes oversized ledger back to localStorage.
 const memFallback = new Map<string, string>();
 
+const IDB_TIMEOUT_MS = 2500;
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window) || !window.indexedDB) {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('IndexedDB open timeout'));
+      }
+    }, IDB_TIMEOUT_MS);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const req = window.indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -23,44 +38,90 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'));
+    req.onblocked = () => finish(() => reject(new Error('IndexedDB blocked')));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      finish(() => resolve(db));
+    };
+    req.onerror = () => finish(() => reject(req.error ?? new Error('IndexedDB open failed')));
   });
 }
 
 async function idbGet(key: string): Promise<string | null> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('IndexedDB read timeout'));
+      }
+    }, IDB_TIMEOUT_MS);
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const req = store.get(key);
     req.onsuccess = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       resolve(typeof req.result === 'string' ? req.result : null);
     };
-    req.onerror = () => reject(req.error ?? new Error('IndexedDB read failed'));
+    req.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(req.error ?? new Error('IndexedDB read failed'));
+    };
   });
 }
 
 async function idbSet(key: string, value: string): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('IndexedDB write timeout'));
+      }
+    }, IDB_TIMEOUT_MS);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     store.put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB write failed'));
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB write aborted'));
+    tx.oncomplete = () => finish(() => resolve());
+    tx.onerror = () => finish(() => reject(tx.error ?? new Error('IndexedDB write failed')));
+    tx.onabort = () => finish(() => reject(tx.error ?? new Error('IndexedDB write aborted')));
   });
 }
 
 async function idbRemove(key: string): Promise<void> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('IndexedDB delete timeout'));
+      }
+    }, IDB_TIMEOUT_MS);
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
     store.delete(key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB delete failed'));
+    tx.oncomplete = () => finish(() => resolve());
+    tx.onerror = () => finish(() => reject(tx.error ?? new Error('IndexedDB delete failed')));
   });
 }
 

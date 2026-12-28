@@ -54,6 +54,7 @@ export function DashboardClient() {
     isHydrated,
     hasLocalHydrated,
     csvImportProgress,
+    syncProgress,
     partySortBy,
     setPartySortBy,
     setModalOpen,
@@ -75,9 +76,13 @@ export function DashboardClient() {
     };
     const onOffline = () => useUdhaarStore.setState({ syncStatus: 'offline' });
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+      if (
+        document.visibilityState === 'visible' &&
+        navigator.onLine &&
+        !useUdhaarStore.getState().csvImportProgress
+      ) {
         const st = useUdhaarStore.getState();
-        if (st.pendingSyncCount > 0 || st.syncStatus === 'error') {
+        if (st.syncStatus !== 'syncing' && (st.pendingSyncCount > 0 || st.syncStatus === 'error')) {
           st.syncNow();
         }
       }
@@ -369,7 +374,9 @@ export function DashboardClient() {
     syncStatus === 'offline'
       ? `Offline${pendingSyncCount > 0 ? ` · ${pendingSyncCount}` : ''}`
       : syncStatus === 'syncing'
-      ? `Syncing${pendingSyncCount > 0 ? ` · ${pendingSyncCount}` : '...'}`
+      ? syncProgress && syncProgress.total > 0
+        ? `Syncing ${syncProgress.sent}/${syncProgress.total}`
+        : `Syncing${pendingSyncCount > 0 ? ` · ${pendingSyncCount}` : '...'}`
       : syncStatus === 'error'
       ? `Sync Error${pendingSyncCount > 0 ? ` · ${pendingSyncCount}` : ''}`
       : pendingSyncCount > 0
@@ -486,13 +493,43 @@ export function DashboardClient() {
           </div>
         )}
 
+        {syncStatus === 'syncing' && syncProgress && (
+          <div className="mb-3 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 font-semibold">
+              <span className="truncate">
+                {syncProgress.label}
+                {syncProgress.batchTotal
+                  ? ` (Batch ${Math.min((syncProgress.batchDone ?? 0) + 1, syncProgress.batchTotal)}/${syncProgress.batchTotal})`
+                  : ''}
+              </span>
+              <span className="shrink-0 font-bold">
+                {syncProgress.total > 0
+                  ? `${syncProgress.sent} gaye · ${syncProgress.remaining} bache`
+                  : syncProgress.remaining > 0
+                  ? `${syncProgress.remaining} bache`
+                  : 'Syncing...'}
+              </span>
+            </div>
+            {syncProgress.total > 0 && (
+              <div className="w-full h-1.5 bg-amber-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, Math.round((syncProgress.sent / syncProgress.total) * 100))}%`,
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {syncError && (
-          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-center justify-between gap-2">
-            <span className="truncate">Sync fail: {syncError}</span>
+          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-[11px] text-rose-700 flex items-start justify-between gap-2">
+            <span className="break-words leading-snug">Sync fail: {syncError}</span>
             <button
               type="button"
               onClick={() => syncNow()}
-              className="px-2 py-0.5 bg-rose-600 text-white rounded font-semibold shrink-0"
+              className="px-2 py-1 bg-rose-600 text-white rounded font-semibold shrink-0"
             >
               Sync Now
             </button>

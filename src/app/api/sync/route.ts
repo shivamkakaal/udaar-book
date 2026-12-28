@@ -101,7 +101,7 @@ export async function GET(req: Request) {
 
     const fetchTxSlice = async (offset: number, limit: number) => {
       const cols = light || txOnly
-        ? 'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at,updated_at'
+        ? 'id,book_id,party_id,direction,amount_paise,entry_date,due_date,interest_free_till,policy_snapshot,note,is_opening_balance,is_void,void_reason,created_at'
         : '*';
       // Fetch up to `limit` in PostgREST 1000-row pages cleanly so 1,000-row cap never truncates data
       const rows: Record<string, unknown>[] = [];
